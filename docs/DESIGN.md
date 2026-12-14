@@ -1,6 +1,6 @@
 # matrix-bot — Design
 
-Status: **draft for review**
+Status: **agreed**, being built
 
 A Matrix bot that adds Discord-like **roles** on top of Matrix power levels and
 room membership. It works with any homeserver and uses a SQLite database as the
@@ -62,6 +62,7 @@ observed_levels  room_id FK, user_id, power_level, seen_at   PK(room_id, user_id
 hierarchy        parent_id FK(rooms), child_id FK(rooms), order  -- root-space tree
 controllers      user_id PK                                  -- who may command the bot
 settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
+bans             user_id PK, reason, banned_by, created_at   -- applied to every managed room
 web_sessions     token_hash PK, user_id, created_at, expires_at
 audit_log        id, ts, actor, action, details JSON
 ```
@@ -86,6 +87,7 @@ The rules follow directly from these tables:
 | User leaves the root space | Set `left_root_at` and **kick** them from every managed room and subspace. They lose all access. |
 | User rejoins the root space within 7 days | Clear `left_root_at`. Their roles are still there, so their access is restored. |
 | 7 days after leaving | Delete their `user_roles` (and the `users` row). The grace period is set in `settings`. |
+| User is on the ban list | **Ban** them in the root space and every managed room. Removing them from the list unbans them everywhere. Their roles are kept. |
 | User is in a room without a matching role | Kick them (unless their PL ≥ 90). |
 
 ## 6. Room templates
@@ -154,6 +156,9 @@ Example commands:
 ### Web UI
 - FastAPI with server-rendered templates (Jinja2 + htmx), so there's no
   JavaScript build step.
+- Runs **locally** by default (`http://localhost:8080`). It can be published
+  behind a reverse proxy (nginx); `WEB_BASE_URL` sets the public address used in
+  login links, and cookies are only marked `Secure` when that address is HTTPS.
 - **Login**: the user enters their Matrix ID, and the bot sends a **one-time
   login link** by DM. This works with any homeserver. Only controllers can log
   in.
@@ -168,10 +173,20 @@ Example commands:
 - **Adopt**: a controller invites the bot into an existing room and gives it
   PL 90. The bot joins, registers the room (unmanaged until it's set up) and
   adds it to the management space.
+- Subspaces are treated exactly like rooms: same role access, re-invites,
+  templates and kicks.
 - **Create**: the web UI or chat can create new rooms and subspaces. The bot
   creates them with owners at PL 100 and itself at PL 90.
 
-## 10. Tech stack and layout
+## 10. Bot account and language
+
+- The bot is a normal Matrix account. It logs in with either
+  `MATRIX_ACCESS_TOKEN` or `MATRIX_USER_ID` + `MATRIX_PASSWORD`. After a
+  password login it stores the token and device ID in the database, so restarts
+  don't create new devices.
+- All chat replies and the web UI are in English.
+
+## 11. Tech stack and layout
 
 - Python 3.12, `mautrix` (client API, no E2EE), FastAPI + uvicorn,
   SQLAlchemy 2 (async, aiosqlite), Alembic.
@@ -194,7 +209,7 @@ docker-compose.yml
 .github/workflows/docker.yml
 ```
 
-## 11. Build phases
+## 12. Build phases
 
 1. Project skeleton, config, database models and migrations, Docker
    multi-arch build and CI.
@@ -206,6 +221,6 @@ docker-compose.yml
 5. Web UI and login.
 6. Templates and root-space hierarchy management.
 
-## 12. Open points
+## 13. Open points
 
-- Should the bot also manage **bans** (a ban list that's applied to every room)?
+None at the moment.
