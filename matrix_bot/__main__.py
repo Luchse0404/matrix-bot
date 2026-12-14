@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import sys
+from datetime import timedelta
 
 import uvicorn
 from pydantic import ValidationError
@@ -14,6 +15,7 @@ from matrix_bot import __version__
 from matrix_bot.bootstrap import seed_controllers
 from matrix_bot.config import Settings
 from matrix_bot.db import Database
+from matrix_bot.lifecycle import Lifecycle, ensure_default_role
 from matrix_bot.matrix.auth import LoginError, ensure_login
 from matrix_bot.matrix.client import MatrixClient, RateLimiter
 from matrix_bot.matrix.state import StateCache
@@ -33,6 +35,7 @@ async def run(settings: Settings) -> None:
     )
     try:
         await seed_controllers(db, settings.initial_controllers)
+        await ensure_default_role(db)
         await ensure_login(client, db, settings)
 
         cache = StateCache()
@@ -49,9 +52,18 @@ async def run(settings: Settings) -> None:
             cache,
             db,
             timeout_ms=settings.sync_timeout_seconds * 1000,
-            on_changed=reconciler.mark_dirty,
             on_ready=reconciler.ready.set,
         )
+        lifecycle = Lifecycle(
+            db,
+            cache,
+            bot_id=settings.matrix_user_id,
+            grace=timedelta(days=settings.grace_days),
+            on_dirty=reconciler.mark_all,
+        )
+        # Order matters: the lifecycle updates users before the reconciler looks.
+        sync.add_change_listener(lifecycle.on_rooms_changed)
+        sync.add_change_listener(reconciler.on_rooms_changed)
         server = uvicorn.Server(
             uvicorn.Config(
                 create_app(db),
@@ -65,6 +77,7 @@ async def run(settings: Settings) -> None:
             tg.create_task(server.serve())
             tg.create_task(sync.run())
             tg.create_task(reconciler.run())
+            tg.create_task(lifecycle.run())
     finally:
         await client.close()
         await db.close()

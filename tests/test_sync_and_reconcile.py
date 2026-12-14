@@ -72,7 +72,8 @@ def setup(db, hs):
     client = make_client(hs)
     cache = StateCache()
     rec = Reconciler(db, client, cache, max_level=89, debounce=0, sweep_interval=3600)
-    sync = SyncLoop(client, cache, db, on_changed=rec.mark_dirty)
+    sync = SyncLoop(client, cache, db)
+    sync.add_change_listener(rec.on_rooms_changed)
     return client, cache, rec, sync
 
 

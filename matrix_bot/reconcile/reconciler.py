@@ -55,6 +55,9 @@ class Reconciler:
         if self._dirty:
             self._wakeup.set()
 
+    async def on_rooms_changed(self, room_ids: set[str]) -> None:
+        self.mark_dirty(room_ids)
+
     def mark_all(self) -> None:
         self.mark_dirty(ALL)
 

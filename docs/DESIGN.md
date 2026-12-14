@@ -57,7 +57,7 @@ are not encrypted, or at least the bot doesn't need to read them).
 
 ```
 users            user_id PK, display_name, first_seen, left_root_at NULL
-roles            id PK, name UNIQUE, description, color, is_default BOOL
+roles            id PK, name UNIQUE, description, color, is_default BOOL, can_ban BOOL
 user_roles       user_id FK, role_id FK                      PK(user_id, role_id)
 templates        id PK, name UNIQUE, power_levels JSON       -- thresholds, see §6
 rooms            room_id PK, name, is_space BOOL, template_id FK NULL,
@@ -69,7 +69,8 @@ observed_levels  room_id FK, user_id, power_level, seen_at   PK(room_id, user_id
 hierarchy        parent_id FK(rooms), child_id FK(rooms), order  -- root-space tree
 controllers      user_id PK                                  -- who may command the bot
 settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
-bans             user_id PK, reason, banned_by, created_at   -- applied to every managed room
+bans             user_id PK, reason, banned_by, created_at, expires_at NULL
+                 -- applied to every managed room; NULL expires_at = permanent
 web_sessions     token_hash PK, user_id, created_at, expires_at
 audit_log        id, ts, actor, action, details JSON
 ```
@@ -91,11 +92,25 @@ The rules follow directly from these tables:
 | New user joins the root space | Create the `users` row and give them the **default role**. They're invited to all open rooms. |
 | User leaves a managed room (not the root space) | **Re-invite** them straight away, with no backoff. |
 | User **rejects** that invite | No further automatic invite (prevents a loop). The user can write `!reinvite` in the help room to be invited to all rooms they're entitled to. |
-| User leaves the root space | Set `left_root_at` and **kick** them from every managed room and subspace. They lose all access. |
+| User leaves the root space (also: rejects the root invite, or is kicked from it by someone other than the bot) | Set `left_root_at` and **kick** them from every managed room and subspace. They lose all access. |
 | User rejoins the root space within 7 days | Clear `left_root_at`. Their roles are still there, so their access is restored. |
-| 7 days after leaving | Delete their `user_roles` (and the `users` row). The grace period is set in `settings`. |
-| User is on the ban list | **Ban** them in the root space and every managed room. Removing them from the list unbans them everywhere. Their roles are kept. |
+| 7 days after leaving | Delete their `user_roles` (and the `users` row). The grace period is `GRACE_DAYS`. |
+| User is on the ban list | **Ban** them in the root space and every managed room. Removing them from the list unbans them everywhere and invites them back where their roles allow. Their roles are kept. |
+| Timed ban expires | Housekeeping (once a minute) deletes the ban; the bot then lifts it everywhere as above. |
 | User is in a room without a matching role | Kick them (unless their PL ≥ 90). |
+
+How it works:
+- The lifecycle is **state-driven**: whenever the root space's members change,
+  and after every start, the member list is compared with the `users` table. So
+  joins and leaves that happen while the bot is offline are picked up too.
+- A `leave` sent by the bot itself (an unban or a revoked invite) is never
+  treated as leaving.
+- A default role named `everyone` is created at startup if no default role
+  exists.
+- **Timed bans:** a ban can have an expiry time. Roles with `can_ban` let their
+  holders hand out bans through the bot; the commands for that come with the
+  chat interface (phase 4). Bans a moderator makes by hand in a single room stay
+  untouched by the bot.
 
 ## 6. Room templates
 

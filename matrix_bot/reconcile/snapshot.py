@@ -7,6 +7,7 @@ from collections import defaultdict
 from sqlalchemy import select
 
 from matrix_bot.db import Database
+from matrix_bot.db.base import utcnow
 from matrix_bot.db.models import Ban, Room, RoomRole, Setting, Template, User, UserRole
 from matrix_bot.reconcile.plan import RoomSpec, Snapshot
 
@@ -47,7 +48,12 @@ async def load_snapshot(db: Database, bot_id: str, max_level: int) -> Snapshot:
             else:
                 departed.add(user.user_id)
 
-        bans = {b.user_id: b.reason for b in (await s.scalars(select(Ban))).all()}
+        now = utcnow()
+        bans = {
+            b.user_id: b.reason
+            for b in (await s.scalars(select(Ban))).all()
+            if b.expires_at is None or b.expires_at > now  # housekeeping may lag a little
+        }
 
     return Snapshot(
         bot_id=bot_id,

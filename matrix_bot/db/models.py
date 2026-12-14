@@ -53,8 +53,9 @@ class User(Base):
     # Set when the user leaves the root space; roles are deleted after the grace period.
     left_root_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
 
+    # Read-only convenience; role assignments are written as UserRole objects.
     roles: Mapped[list[Role]] = relationship(
-        secondary="user_roles", back_populates="users", lazy="selectin"
+        secondary="user_roles", viewonly=True, lazy="selectin", order_by="Role.name"
     )
 
 
@@ -75,11 +76,11 @@ class Role(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     color: Mapped[str | None] = mapped_column(String(7))  # "#rrggbb", display only
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Holders may hand out (timed) bans through the bot.
+    can_ban: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
-    users: Mapped[list[User]] = relationship(
-        secondary="user_roles", back_populates="roles", lazy="selectin"
-    )
+    users: Mapped[list[User]] = relationship(secondary="user_roles", viewonly=True, lazy="selectin")
     room_grants: Mapped[list[RoomRole]] = relationship(
         back_populates="role", cascade="all, delete-orphan", passive_deletes=True
     )
@@ -96,6 +97,12 @@ class UserRole(Base):
     )
     granted_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     granted_by: Mapped[str | None] = mapped_column(MATRIX_ID)
+
+    # These relationships tell the unit of work to insert users and roles before the
+    # links that point to them. Without them the insert order is arbitrary and SQLite
+    # can reject a link whose user is created in the same flush.
+    user: Mapped[User] = relationship()
+    role: Mapped[Role] = relationship()
 
 
 # --------------------------------------------------------------------------- rooms
@@ -191,6 +198,8 @@ class Ban(Base):
     reason: Mapped[str] = mapped_column(Text, default="")
     banned_by: Mapped[str | None] = mapped_column(MATRIX_ID)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # None = permanent. Expired bans are removed and lifted automatically.
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
 
 
 class Controller(Base):

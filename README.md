@@ -7,10 +7,11 @@ API.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
-> **Status:** phase 2 of 6. The bot logs in, syncs and keeps managed rooms in
-> line with the database (power levels, invites, kicks, bans). There is no way to
-> edit roles yet except directly in the database; chat commands and the web UI
-> come in phases 4 and 5.
+> **Status:** phase 3 of 6. The bot logs in, syncs, keeps managed rooms in line
+> with the database (power levels, invites, kicks, bans) and runs the user
+> lifecycle (default role, leaving and returning, 7-day cleanup, timed bans).
+> Roles and settings can only be edited directly in the database so far; chat
+> commands and the web UI come in phases 4 and 5.
 
 ## Running with Docker
 
@@ -61,7 +62,7 @@ alembic revision --autogenerate -m "describe the change"
 
 Migrations run automatically when the bot starts.
 
-`tests/e2e/` has an end-to-end check against a throwaway Synapse in Docker.
+`tests/e2e/` has end-to-end checks against a throwaway Synapse in Docker.
 
 ## License
 

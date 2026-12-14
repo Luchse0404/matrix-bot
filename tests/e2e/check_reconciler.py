@@ -7,31 +7,9 @@ import sqlite3
 import sys
 import time
 
-import httpx
+from e2e_common import ALICE, BOB, BOT, EPOCH, EVE, OWNER, PL, TestUser, poke, wait
 
-HS = "http://localhost:8008/_matrix/client/v3"
 DB_PATH, VERSION = sys.argv[1], sys.argv[2]
-BOT, OWNER, ALICE, BOB, EVE = (f"@{u}:localhost" for u in ("bot", "owner", "alice", "bob", "eve"))
-PL = ("m.room.power_levels", "")
-EPOCH = "2026-01-01"
-
-
-class TestUser:
-    def __init__(self, name: str) -> None:
-        self.id = f"@{name}:localhost"
-        body = {
-            "type": "m.login.password",
-            "identifier": {"type": "m.id.user", "user": name},
-            "password": "pw",
-        }
-        token = httpx.post(f"{HS}/login", json=body).json()["access_token"]
-        self.headers = {"Authorization": f"Bearer {token}"}
-
-    def call(self, method: str, path: str, **kw):
-        r = httpx.request(method, HS + path, headers=self.headers, **kw)
-        if r.status_code >= 400:
-            raise RuntimeError(f"{self.id} {method} {path}: {r.status_code} {r.text}")
-        return r.json()
 
 
 def state(room: str) -> dict:
@@ -45,25 +23,6 @@ def membership(room: str, who: str) -> str | None:
 
 def level(room: str, who: str) -> int | None:
     return state(room)[PL]["users"].get(who)
-
-
-def wait(desc: str, check, timeout: float = 40) -> None:
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            if check():
-                print(f"  ok   {desc}")
-                return
-        except RuntimeError:
-            pass
-        time.sleep(0.5)
-    print(f"  FAIL {desc}")
-    sys.exit(1)
-
-
-def poke(room: str) -> None:
-    """No service layer yet: re-sending the power levels marks the room dirty."""
-    owner.call("PUT", f"/rooms/{room}/state/m.room.power_levels/", json=state(room)[PL])
 
 
 owner, alice, bob, eve = (TestUser(n) for n in ("owner", "alice", "bob", "eve"))
@@ -134,13 +93,13 @@ wait("bob reverted to 50", lambda: level(room, BOB) == 50)
 print("5. Ban list")
 with db:
     db.execute("insert into bans(user_id, reason, created_at) values (?, 'spam', ?)", (EVE, EPOCH))
-poke(room)
+poke(owner, room)
 wait("eve banned", lambda: membership(room, EVE) == "ban")
 
 print("6. Removing bob's roles")
 with db:
     db.execute("delete from user_roles where user_id = ?", (BOB,))
-poke(room)
+poke(owner, room)
 wait("bob kicked", lambda: membership(room, BOB) == "leave")
 wait("bob's power level entry removed", lambda: level(room, BOB) is None)
 expected = {BOT: 90} if VERSION == "12" else {OWNER: 100, BOT: 90}

@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 
 JSON = dict[str, Any]
 EventListener = Callable[[str, JSON, bool], Awaitable[None]]
+ChangeListener = Callable[[set[str]], Awaitable[None]]
 
 SYNC_FILTER: JSON = {
     "presence": {"types": []},
@@ -57,20 +58,32 @@ class SyncLoop:
         db: Database,
         *,
         timeout_ms: int = 30_000,
-        on_changed: Callable[[set[str]], None] | None = None,
         on_ready: Callable[[], None] | None = None,
     ) -> None:
         self.client = client
         self.cache = cache
         self.db = db
         self.timeout_ms = timeout_ms
-        self.on_changed = on_changed
         self.on_ready = on_ready
         self.listeners: list[EventListener] = []
+        # Called, in order, with the rooms whose tracked state changed.
+        self.change_listeners: list[ChangeListener] = []
         self.next_batch: str | None = None
 
     def add_listener(self, listener: EventListener) -> None:
         self.listeners.append(listener)
+
+    def add_change_listener(self, listener: ChangeListener) -> None:
+        self.change_listeners.append(listener)
+
+    async def _changed(self, room_ids: set[str]) -> None:
+        if not room_ids:
+            return
+        for listener in self.change_listeners:
+            try:
+                await listener(room_ids)
+            except Exception:
+                log.exception("Change listener failed")
 
     async def run(self) -> None:
         filter_id = await self.client.create_filter(SYNC_FILTER)
@@ -109,8 +122,7 @@ class SyncLoop:
                     await listener(room_id, event, initial)
                 except Exception:
                     log.exception("Listener failed on %s in %s", event.get("type"), room_id)
-        if result.changed_rooms and self.on_changed:
-            self.on_changed(result.changed_rooms)
+        await self._changed(result.changed_rooms)
         return result
 
     def process(self, data: JSON, *, initial: bool) -> SyncResult:
@@ -213,8 +225,7 @@ class SyncLoop:
             result.changed_rooms.add(room_id)
             result.power_level_rooms.add(room_id)
         await self._persist(result)
-        if result.changed_rooms and self.on_changed:
-            self.on_changed(result.changed_rooms)
+        await self._changed(result.changed_rooms)
 
     async def _managed_room_ids(self) -> list[str]:
         async with self.db.session() as s:
