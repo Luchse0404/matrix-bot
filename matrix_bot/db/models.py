@@ -76,8 +76,6 @@ class Role(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     color: Mapped[str | None] = mapped_column(String(7))  # "#rrggbb", display only
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Holders may hand out (timed) bans through the bot.
-    can_ban: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     users: Mapped[list[User]] = relationship(secondary="user_roles", viewonly=True, lazy="selectin")

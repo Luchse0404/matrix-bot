@@ -13,6 +13,9 @@ from pydantic import ValidationError
 
 from matrix_bot import __version__
 from matrix_bot.bootstrap import seed_controllers
+from matrix_bot.commands.builtin import build_registry
+from matrix_bot.commands.dispatcher import Dispatcher
+from matrix_bot.commands.framework import BangSyntax
 from matrix_bot.config import Settings
 from matrix_bot.db import Database
 from matrix_bot.lifecycle import Lifecycle, ensure_default_role
@@ -21,6 +24,7 @@ from matrix_bot.matrix.client import MatrixClient, RateLimiter
 from matrix_bot.matrix.state import StateCache
 from matrix_bot.matrix.sync import SyncLoop
 from matrix_bot.reconcile.reconciler import Reconciler
+from matrix_bot.services import Services
 from matrix_bot.web.app import create_app
 
 log = logging.getLogger("matrix_bot")
@@ -64,6 +68,19 @@ async def run(settings: Settings) -> None:
         # Order matters: the lifecycle updates users before the reconciler looks.
         sync.add_change_listener(lifecycle.on_rooms_changed)
         sync.add_change_listener(reconciler.on_rooms_changed)
+
+        services = Services(
+            db,
+            cache,
+            reconciler,
+            client,
+            bot_id=settings.matrix_user_id,
+            max_level=settings.max_power_level,
+            grace=timedelta(days=settings.grace_days),
+        )
+        syntax = BangSyntax()
+        dispatcher = Dispatcher(build_registry(services, syntax), syntax, services, client)
+        sync.add_listener(dispatcher.on_event)
         server = uvicorn.Server(
             uvicorn.Config(
                 create_app(db),

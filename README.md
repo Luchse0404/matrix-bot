@@ -7,11 +7,10 @@ API.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
-> **Status:** phase 3 of 6. The bot logs in, syncs, keeps managed rooms in line
-> with the database (power levels, invites, kicks, bans) and runs the user
-> lifecycle (default role, leaving and returning, 7-day cleanup, timed bans).
-> Roles and settings can only be edited directly in the database so far; chat
-> commands and the web UI come in phases 4 and 5.
+> **Status:** phase 4 of 6. The bot keeps managed rooms in line with the
+> database, runs the user lifecycle (default role, leaving and returning, 7-day
+> cleanup, timed bans) and is controlled with chat commands. The web UI comes in
+> phase 5.
 
 ## Running with Docker
 
@@ -43,6 +42,20 @@ In every room the bot should manage:
 
 In room version 12 (the default in new Synapse versions), whoever creates a room
 has unlimited power and isn't listed in the power levels. The bot handles this.
+
+### First steps in chat
+
+1. Create a room for admins, invite the bot, and send `!setup command` there.
+2. In your community space (with the bot at level 90), send `!setup root`.
+3. Optionally create a public help room and send `!setup help` there.
+4. Create roles and give them rooms, for example:
+   ```
+   !role create members
+   !room grant "General" "Events" members 0
+   !room manage General
+   !give @alice:example.org members
+   ```
+5. `!help` lists every command; `!status` shows rooms with problems.
 
 ## Development
 
