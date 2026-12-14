@@ -1,0 +1,198 @@
+# matrix-bot — Design
+
+Status: **draft for review**
+
+A Matrix bot that adds Discord-like **roles** on top of Matrix power levels and
+room membership. It works with any homeserver and uses a SQLite database as the
+single source of truth.
+
+---
+
+## 1. Goals
+
+- Model roles like Discord: users have roles, and each role grants access to
+  rooms and a power level (PL) in each of them.
+- The **database is authoritative**. The bot keeps reconciling every managed
+  room towards what the database says, and reverts any manual drift.
+- Work with any homeserver. Use only the standard client-server API: no admin
+  APIs and no appservice registration.
+- Keep API traffic low: batch changes and respect rate limits.
+- Ship as one Docker image for `linux/amd64` and `linux/arm64`.
+
+Out of scope: end-to-end encryption (the bot is a normal user, and managed rooms
+are not encrypted, or at least the bot doesn't need to read them).
+
+## 2. Power hierarchy
+
+| Who                    | PL  | Managed by bot |
+|------------------------|-----|----------------|
+| Owners (you + friend)  | 100 | no             |
+| Bot                    | 90  | –              |
+| Everyone else          | 0–89| yes            |
+
+- The bot only assigns levels from **0 to 89**. If it gave someone 90, that
+  person would be equal to the bot, and the bot could never lower them again.
+- The bot never touches users with PL ≥ 90. Matrix wouldn't allow it anyway.
+
+## 3. Spaces
+
+- **Management space**: a flat list with every managed room and subspace as a
+  direct child. Only owners and the bot are members. It's used to find rooms and
+  as the bot's working area.
+- **Root space**: the public, organised space where users live. Its tree
+  (subspaces → rooms) is stored in the database and kept in place by the bot.
+  Anyone can join it.
+- **Command room**: a room where *bot controllers* give chat commands.
+
+## 4. Data model (SQLite)
+
+```
+users            user_id PK, display_name, first_seen, left_root_at NULL
+roles            id PK, name UNIQUE, description, color, is_default BOOL
+user_roles       user_id FK, role_id FK                      PK(user_id, role_id)
+templates        id PK, name UNIQUE, power_levels JSON       -- thresholds, see §6
+rooms            room_id PK, name, is_space BOOL, template_id FK NULL,
+                 managed BOOL
+room_roles       room_id FK, role_id FK, power_level 0..89   PK(room_id, role_id)
+hierarchy        parent_id FK(rooms), child_id FK(rooms), order  -- root-space tree
+controllers      user_id PK                                  -- who may command the bot
+settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
+audit_log        id, ts, actor, action, details JSON
+```
+
+The rules follow directly from these tables:
+
+- **Access**: user *U* belongs in room *R* if *U* has at least one role with a
+  `room_roles` row for *R*.
+- **Power level**: *U*'s PL in *R* is the **highest** `power_level` among *U*'s
+  roles that have a row for *R*. Levels are set per room, with no inheritance
+  from spaces.
+- **Open rooms** are simply rooms that have a `room_roles` row for the default
+  role. They need no special flag.
+
+## 5. User lifecycle
+
+| Event | Bot reaction |
+|-------|--------------|
+| New user joins the root space | Create the `users` row and give them the **default role**. They're invited to all open rooms. |
+| User leaves a managed room (not the root space) | **Re-invite** them straight away. There's a cooldown and backoff so that repeatedly rejected invites don't cause spam. |
+| User leaves the root space | Set `left_root_at` and **kick** them from every managed room and subspace. They lose all access. |
+| User rejoins the root space within 7 days | Clear `left_root_at`. Their roles are still there, so their access is restored. |
+| 7 days after leaving | Delete their `user_roles` (and the `users` row). The grace period is set in `settings`. |
+| User is in a room without a matching role | Kick them (unless their PL ≥ 90). |
+
+## 6. Room templates
+
+A template holds everything in `m.room.power_levels` *except* `users`:
+`events_default`, `state_default`, `users_default`, `invite`, `kick`, `ban`,
+`redact`, `notifications`, `events{}`. Each room points to one template, for
+example *Announcement*, *Discussion* or *Staff*. The bot builds the full
+power-levels event from the template and the `users` map worked out from the
+database.
+
+## 7. Reconciler (the core)
+
+The reconciler is the only part that writes to Matrix. Everything else (chat
+commands, the web UI, sync events) just marks rooms as **dirty**.
+
+```
+DB change / Matrix event ──► dirty-room set ──► debounce (≈5 s) ──► reconcile(room)
+                                                    ▲
+                      periodic full sweep (≈15 min) ┘
+```
+
+`reconcile(room)`:
+1. Work out the desired state from the database: the member set, and the
+   `power_levels` content built from the template and computed user levels.
+   Entries for users with PL ≥ 90 are kept as they are.
+2. Read the current state from the sync cache.
+3. Compare them and send:
+   - **at most one** `m.room.power_levels` event, which covers every user change
+     in that room;
+   - the invites and kicks needed.
+
+Rate limiting: all outgoing requests go through one queue with a token bucket.
+A `429 M_LIMIT_EXCEEDED` response pauses the queue for `retry_after_ms`.
+Because of the debounce, a bulk change (for example 50 users getting a role)
+becomes one power-levels event per affected room.
+
+Room hierarchy: the reconciler also keeps the `m.space.child` /
+`m.space.parent` events of the management space (flat) and the root space (tree)
+in line with the database.
+
+## 8. Interfaces
+
+The backend offers one internal service layer (`services/`). Both interfaces use
+only that layer.
+
+### Chat (command room)
+Only user IDs in `controllers` can use it. These are managed in the web UI, and
+the first ones are set with the `BOT_INITIAL_CONTROLLERS` env var.
+Example commands:
+```
+!role list | create <name> | delete <name>
+!role give <@user> <role> | take <@user> <role>
+!user info <@user>
+!room info [room] | !room set <role> <pl> [room] | !room unset <role> [room]
+!sync [room]          # force a reconcile
+```
+
+### Web UI
+- FastAPI with server-rendered templates (Jinja2 + htmx), so there's no
+  JavaScript build step.
+- **Login**: the user enters their Matrix ID, and the bot sends a **one-time
+  login link** by DM. This works with any homeserver. Only controllers can log
+  in.
+- Pages: roles, users ↔ roles, rooms ↔ roles/PL matrix, templates,
+  root-space tree editor, controllers, settings, audit log.
+
+## 9. Adding rooms
+
+- **Adopt**: a controller invites the bot into an existing room and gives it
+  PL 90. The bot joins, registers the room (unmanaged until it's set up) and
+  adds it to the management space.
+- **Create**: the web UI or chat can create new rooms and subspaces. The bot
+  creates them with owners at PL 100 and itself at PL 90.
+
+## 10. Tech stack and layout
+
+- Python 3.12, `mautrix` (client API, no E2EE), FastAPI + uvicorn,
+  SQLAlchemy 2 (async, aiosqlite), Alembic.
+- One process: the Matrix sync loop, the reconciler and the web server run as
+  asyncio tasks. SQLite runs in WAL mode on a mounted volume `/data`.
+- Docker: `python:3.12-slim`. GitHub Actions builds the image for amd64 and
+  arm64 with `buildx` and publishes it to `ghcr.io`.
+
+```
+matrix_bot/
+  config.py        # env/YAML config
+  db/              # models, session, alembic migrations
+  services/        # roles, users, rooms, templates – business logic
+  matrix/          # client, sync handlers, reconciler, rate limiter
+  commands/        # chat command parser
+  web/             # FastAPI app, templates, auth
+  __main__.py
+Dockerfile
+docker-compose.yml
+.github/workflows/docker.yml
+```
+
+## 11. Build phases
+
+1. Project skeleton, config, database models and migrations, Docker
+   multi-arch build and CI.
+2. Matrix client, sync cache, reconciler (power levels and membership), rate
+   limiter.
+3. User lifecycle: default role, re-invites, leaving the root space, 7-day
+   cleanup.
+4. Chat commands.
+5. Web UI and login.
+6. Templates and root-space hierarchy management.
+
+## 12. Open points
+
+- Should owners (PL 100) be stored in the database (read-only), so the UI can
+  show them?
+- Should the bot also manage **bans** (a ban list that's applied to every room)?
+- Re-invite backoff: how many rejected invites before the bot gives up until the
+  next role change?
