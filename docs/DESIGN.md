@@ -43,6 +43,8 @@ are not encrypted, or at least the bot doesn't need to read them).
   (subspaces → rooms) is stored in the database and kept in place by the bot.
   Anyone can join it.
 - **Command room**: a room where *bot controllers* give chat commands.
+- **Help room**: a public room in the root space where the bot listens to
+  **everyone**, for self-service commands such as `!reinvite`.
 
 ## 4. Data model (SQLite)
 
@@ -54,9 +56,13 @@ templates        id PK, name UNIQUE, power_levels JSON       -- thresholds, see 
 rooms            room_id PK, name, is_space BOOL, template_id FK NULL,
                  managed BOOL
 room_roles       room_id FK, role_id FK, power_level 0..89   PK(room_id, role_id)
+observed_levels  room_id FK, user_id, power_level, seen_at   PK(room_id, user_id)
+                 -- every PL actually present in each room, including 90/100,
+                 -- refreshed from sync; used for display only
 hierarchy        parent_id FK(rooms), child_id FK(rooms), order  -- root-space tree
 controllers      user_id PK                                  -- who may command the bot
 settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
+web_sessions     token_hash PK, user_id, created_at, expires_at
 audit_log        id, ts, actor, action, details JSON
 ```
 
@@ -75,7 +81,8 @@ The rules follow directly from these tables:
 | Event | Bot reaction |
 |-------|--------------|
 | New user joins the root space | Create the `users` row and give them the **default role**. They're invited to all open rooms. |
-| User leaves a managed room (not the root space) | **Re-invite** them straight away. There's a cooldown and backoff so that repeatedly rejected invites don't cause spam. |
+| User leaves a managed room (not the root space) | **Re-invite** them straight away, with no backoff. |
+| User **rejects** that invite | No further automatic invite (prevents a loop). The user can write `!reinvite` in the help room to be invited to all rooms they're entitled to. |
 | User leaves the root space | Set `left_root_at` and **kick** them from every managed room and subspace. They lose all access. |
 | User rejoins the root space within 7 days | Clear `left_root_at`. Their roles are still there, so their access is restored. |
 | 7 days after leaving | Delete their `user_roles` (and the `users` row). The grace period is set in `settings`. |
@@ -137,12 +144,22 @@ Example commands:
 !sync [room]          # force a reconcile
 ```
 
+### Help room (everyone)
+```
+!reinvite             # invite me to every room my roles allow
+!myroles              # show my roles
+```
+(`!` rather than `/`, because Matrix clients intercept `/` commands.)
+
 ### Web UI
 - FastAPI with server-rendered templates (Jinja2 + htmx), so there's no
   JavaScript build step.
 - **Login**: the user enters their Matrix ID, and the bot sends a **one-time
   login link** by DM. This works with any homeserver. Only controllers can log
   in.
+- After login, an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie keeps you
+  signed in for **30 days**. Sessions are stored server-side (hashed) and
+  revoked as soon as a user is removed from `controllers`.
 - Pages: roles, users ↔ roles, rooms ↔ roles/PL matrix, templates,
   root-space tree editor, controllers, settings, audit log.
 
@@ -191,8 +208,4 @@ docker-compose.yml
 
 ## 12. Open points
 
-- Should owners (PL 100) be stored in the database (read-only), so the UI can
-  show them?
 - Should the bot also manage **bans** (a ban list that's applied to every room)?
-- Re-invite backoff: how many rejected invites before the bot gives up until the
-  next role change?
