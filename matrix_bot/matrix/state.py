@@ -60,6 +60,9 @@ class RoomState:
     join_rule: str | None = None
     # Room v12+ ("hydra"): creators have infinite power and must not appear in `users`.
     creators: frozenset[str] = frozenset()
+    # m.space.child / m.space.parent by state key; only events with a non-empty "via".
+    children: dict[str, JSON] = field(default_factory=dict)
+    parents: dict[str, JSON] = field(default_factory=dict)
 
     def apply(self, event: JSON) -> str | None:
         """Apply one state event. Returns the event type if it changed anything we track."""
@@ -84,6 +87,13 @@ class RoomState:
                 prev_membership=prev,
                 display_name=content.get("displayname"),
             )
+            return etype
+        if etype in ("m.space.child", "m.space.parent"):
+            target = self.children if etype == "m.space.child" else self.parents
+            if content.get("via"):
+                target[state_key] = copy.deepcopy(content)
+            else:  # an empty event (no via) removes the link
+                target.pop(state_key, None)
             return etype
         if state_key != "":
             return None

@@ -12,11 +12,12 @@ import logging
 from collections.abc import Iterable
 
 from matrix_bot.db import Database
-from matrix_bot.db.models import AuditLog
+from matrix_bot.db.models import AuditLog, Hierarchy
 from matrix_bot.matrix.client import MatrixClient, MatrixError
 from matrix_bot.matrix.state import Member, StateCache
+from matrix_bot.reconcile.hierarchy import StateOp, find_imports, plan_tree
 from matrix_bot.reconcile.plan import RoomPlan, Snapshot, plan_room
-from matrix_bot.reconcile.snapshot import load_snapshot
+from matrix_bot.reconcile.snapshot import load_snapshot, load_tree
 
 log = logging.getLogger(__name__)
 
@@ -120,7 +121,8 @@ class Reconciler:
         snap = await load_snapshot(self.db, self.client.user_id, self.max_level)
         room_ids = set(snap.rooms) if ALL in dirty else dirty & set(snap.rooms)
         plans = []
-        for room_id in sorted(room_ids):
+        # The root space first: it's where people join and where bans matter most.
+        for room_id in sorted(room_ids, key=lambda r: (r != snap.root_space_id, r)):
             state = self.cache.get(room_id)
             if state is None or state.membership(self.client.user_id) != "join":
                 log.warning("Managed room %s: bot is not joined, skipping", room_id)
@@ -132,7 +134,53 @@ class Reconciler:
             if not plan.empty:
                 await self.apply(plan, snap)
             plans.append(plan)
+        await self.reconcile_tree()
         return plans
+
+    async def reconcile_tree(self) -> list[StateOp]:
+        """Keep space children/parents in line with the hierarchy table."""
+        bot = self.client.user_id
+        tree = await load_tree(self.db)
+        for _ in range(10):  # imported subspaces can reveal more children
+            imports = find_imports(tree, self.cache.get, bot)
+            if not imports:
+                break
+            async with self.db.session() as s:
+                for child, parent, position in imports:
+                    s.add(Hierarchy(child_id=child, parent_id=parent, position=position))
+                s.add(
+                    AuditLog(
+                        actor="system",
+                        action="tree.import",
+                        details={"rooms": [c for c, _, _ in imports]},
+                    )
+                )
+            log.info("Imported %d existing space children into the tree", len(imports))
+            tree = await load_tree(self.db)
+
+        ops = plan_tree(tree, self.cache.get, bot)
+        done = []
+        for room_id, event_type, state_key, content in ops:
+            try:
+                await self.client.send_state(room_id, event_type, content, state_key)
+            except MatrixError as e:
+                if e.rate_limited:
+                    self._retry_later(room_id, (e.retry_after_ms or 60_000) / 1000)
+                else:
+                    log.warning("%s: %s %s failed: %s", room_id, event_type, state_key, e)
+                continue
+            # Optimistic cache update, like the room plans.
+            self.cache.room(room_id).apply(
+                {"type": event_type, "state_key": state_key, "sender": bot, "content": content}
+            )
+            done.append(
+                f"{event_type} {'removed' if not content else 'set'} {state_key} in {room_id}"
+            )
+        if done:
+            log.info("Space hierarchy: %d changes", len(done))
+            async with self.db.session() as s:
+                s.add(AuditLog(actor="system", action="tree.reconcile", details={"changes": done}))
+        return ops
 
     # ---------------------------------------------------------------- executor
 

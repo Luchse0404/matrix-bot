@@ -310,3 +310,39 @@ async def test_bans_admins_templates_settings(web):
     assert "root space" in httpx.URL(r.headers["location"]).params["msg"]
     audit = await client.get("/audit?action=ban")
     assert "@eve:example.org" in audit.text and "controller.add" not in audit.text
+
+
+async def test_tree_page(web):
+    client, inbox, clock, marker, db = web
+    from matrix_bot.db.models import Setting
+
+    async with db.session() as s:
+        s.add(Room(room_id="!root:example.org", name="Community", is_space=True, managed=True))
+        s.add(Setting(key="root_space_id", value="!root:example.org"))
+    await login(client, inbox)
+    page = await client.get("/tree")
+    assert page.status_code == 200 and "Community" in page.text and "General" in page.text
+    token = await csrf(client, "/tree")
+    r = await client.post(
+        "/tree",
+        data={
+            "csrf": token,
+            "action": "move",
+            "room_id": GENERAL,
+            "parent_id": "!root:example.org",
+        },
+    )
+    assert "General" in httpx.URL(r.headers["location"]).params["msg"]
+    r = await client.post(
+        "/tree", data={"csrf": token, "action": "order", "room_id": GENERAL, "position": "x"}
+    )
+    assert "must be a number" in httpx.URL(r.headers["location"]).params["error"]
+    r = await client.post(
+        "/tree", data={"csrf": token, "action": "move", "room_id": GENERAL, "parent_id": ""}
+    )
+    assert "Taken out" in httpx.URL(r.headers["location"]).params["msg"]
+    r = await client.post(
+        "/tree",
+        data={"csrf": token, "action": "create", "name": "New", "kind": "room", "parent_id": ""},
+    )
+    assert "error" in httpx.URL(r.headers["location"]).params  # no creator in this test

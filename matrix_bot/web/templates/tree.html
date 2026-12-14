@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Spaces{% endblock %}
+{% block content %}
+<h1>Spaces</h1>
+<p class="muted">The tree of the root space. The bot keeps every space's children (and the
+managed rooms' parent links) in line with it. Rooms the bot doesn't know are never removed.
+Lower positions come first.</p>
+{% if not view.root %}
+<p class="warn">No root space yet. Set it under <a href="/settings">Settings</a> or with <code>!setup root</code>.</p>
+{% else %}
+<div class="panel"><table>
+  <tr><th>Room</th><th>Inside</th><th>Position</th></tr>
+  <tr><td><strong>{{ view.root|label }}</strong> <span class="tag">root</span></td><td></td><td></td></tr>
+  {% for n in view.nodes %}
+  <tr>
+    <td style="padding-left: {{ 10 + n.depth * 22 }}px">
+      {{ "▸" if n.is_space else "·" }} <a href="/rooms/{{ n.room_id|q }}">{{ n.name or n.room_id }}</a>
+      {% if not n.managed %}<span class="tag">not managed</span>{% endif %}
+    </td>
+    <td>
+      <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="move"><input type="hidden" name="room_id" value="{{ n.room_id }}">
+        <select name="parent_id" aria-label="Parent space of {{ n.name or n.room_id }}">
+          {% for sp in view.spaces if sp.room_id != n.room_id %}
+            <option value="{{ sp.room_id }}" {{ "selected" if sp.room_id == n.parent_id }}>{{ sp.name or sp.room_id }}</option>
+          {% endfor %}
+          <option value="">— take out of the tree</option>
+        </select>
+        <button class="secondary">Move</button>
+      </form>
+    </td>
+    <td>
+      <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="order"><input type="hidden" name="room_id" value="{{ n.room_id }}">
+        <input type="number" name="position" value="{{ n.position }}" min="0" max="9999" style="width: 80px" aria-label="Position">
+        <button class="secondary">Save</button>
+      </form>
+    </td>
+  </tr>
+  {% else %}<tr><td colspan="3" class="muted">Nothing inside the root space yet.</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+
+<h2>Create a room or space</h2>
+<form method="post" class="panel row">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="create">
+  <select name="kind" aria-label="Kind"><option value="room">Room</option><option value="space">Space</option></select>
+  <input type="text" name="name" placeholder="name" required style="flex: 1">
+  <select name="parent_id" aria-label="Inside">
+    <option value="">not inside a space</option>
+    {% for sp in view.spaces %}<option value="{{ sp.room_id }}" {{ "selected" if sp.room_id == view.root }}>inside {{ sp.name or sp.room_id }}</option>{% endfor %}
+  </select>
+  <button>Create</button>
+</form>
+<p class="muted">New rooms are invite-only and managed. Admins are invited; give roles access afterwards.</p>
+
+{% for title, rooms, hint in [("Not in the tree", view.outside, "Known rooms that aren't in any space of the tree."), ("Taken out of the tree", view.detached, "The bot keeps these out of every space of the tree.")] %}
+{% if rooms %}
+<h2>{{ title }}</h2>
+<p class="muted">{{ hint }}</p>
+<div class="panel"><table>
+  {% for r in rooms %}
+  <tr><td><a href="/rooms/{{ r.room_id|q }}">{{ r.name or r.room_id }}</a>{% if r.is_space %} <span class="tag">space</span>{% endif %}</td>
+    <td>
+      {% if view.root %}
+      <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="move"><input type="hidden" name="room_id" value="{{ r.room_id }}">
+        <select name="parent_id" aria-label="Put {{ r.name or r.room_id }} inside">
+          {% for sp in view.spaces if sp.room_id != r.room_id %}<option value="{{ sp.room_id }}" {{ "selected" if sp.room_id == view.root }}>{{ sp.name or sp.room_id }}</option>{% endfor %}
+        </select>
+        <button class="secondary">Put inside</button>
+      </form>
+      {% endif %}
+    </td></tr>
+  {% endfor %}
+</table></div>
+{% endif %}
+{% endfor %}
+{% endblock %}

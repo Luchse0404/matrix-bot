@@ -283,6 +283,10 @@ class MatrixClient:
         )
         return str(data.get("event_id", ""))
 
+    async def create_room(self, body: JSON) -> str:
+        data = await self.request("POST", "/createRoom", json=body, write=True)
+        return str(data["room_id"])
+
     async def join(self, room_id_or_alias: str) -> str:
         data = await self.request("POST", f"/join/{_q(room_id_or_alias)}", json={}, write=True)
         return str(data.get("room_id", room_id_or_alias))

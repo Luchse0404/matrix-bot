@@ -22,6 +22,7 @@ from matrix_bot.db.models import (
     AuditLog,
     Ban,
     Controller,
+    Hierarchy,
     ObservedLevel,
     Role,
     Room,
@@ -36,11 +37,14 @@ from matrix_bot.ids import is_room_id, is_user_id
 from matrix_bot.matrix.client import MatrixError
 from matrix_bot.matrix.state import StateCache
 from matrix_bot.reconcile.health import room_problems
+from matrix_bot.reconcile.hierarchy import Tree
 from matrix_bot.reconcile.snapshot import (
     COMMAND_ROOM_KEY,
     HELP_ROOM_KEY,
+    MANAGEMENT_SPACE_KEY,
     ROOT_SPACE_KEY,
     load_snapshot,
+    load_tree,
 )
 
 ALL_ROOMS = "*"
@@ -73,6 +77,10 @@ class DirtyMarker(Protocol):
 
 class AliasResolver(Protocol):
     async def resolve_alias(self, alias: str) -> str: ...
+
+
+class RoomCreator(Protocol):
+    async def create_room(self, body: dict[str, Any]) -> str: ...
 
 
 # --------------------------------------------------------------------------- result types
@@ -151,6 +159,26 @@ class Grid:
 
 
 @dataclass
+class TreeNode:
+    room_id: str
+    name: str | None
+    is_space: bool
+    managed: bool
+    depth: int
+    position: int
+    parent_id: str | None
+
+
+@dataclass
+class TreeView:
+    root: str | None
+    nodes: list[TreeNode]  # depth-first from the root
+    detached: list[Room]  # explicitly taken out of the tree
+    outside: list[Room]  # known rooms without a place in the tree
+    spaces: list[Room]  # every known space (possible parents)
+
+
+@dataclass
 class Status:
     managed: int
     unmanaged: int
@@ -159,6 +187,7 @@ class Status:
     root: str | None
     command_room: str | None
     help_room: str | None
+    management: str | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -209,6 +238,8 @@ class Services:
         bot_id: str,
         max_level: int,
         grace: timedelta,
+        creator: RoomCreator | None = None,
+        new_room_version: str = "11",
         clock=utcnow,  # type: ignore[no-untyped-def]
     ) -> None:
         self.db = db
@@ -219,6 +250,8 @@ class Services:
         self.max_level = max_level
         self.grace = grace
         self.clock = clock
+        self.creator = creator
+        self.new_room_version = new_room_version
         self._last_reinvite: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ plumbing
@@ -253,9 +286,14 @@ class Services:
             return list((await s.scalars(select(Controller).order_by(Controller.user_id))).all())
 
     async def setup_room(self, kind: str, room_id: str, actor: str) -> Change:
-        keys = {"command": COMMAND_ROOM_KEY, "help": HELP_ROOM_KEY, "root": ROOT_SPACE_KEY}
+        keys = {
+            "command": COMMAND_ROOM_KEY,
+            "help": HELP_ROOM_KEY,
+            "root": ROOT_SPACE_KEY,
+            "management": MANAGEMENT_SPACE_KEY,
+        }
         if kind not in keys:
-            raise ServiceError("Use: setup command | help | root")
+            raise ServiceError("Use: setup command | help | root | management")
         state = self.cache.get(room_id)
         async with self.db.session() as s:
             await s.merge(Setting(key=keys[kind], value=room_id))
@@ -267,15 +305,20 @@ class Services:
                     s.add(room)
                 room.managed = True
                 rooms = {ALL_ROOMS}  # registered users get invited, departures re-evaluated
+            if kind == "management":
+                rooms = {ALL_ROOMS}  # fills the flat child list
             self._audit(s, actor, f"setup.{kind}", room_id=room_id)
         label = self.room_label(room_id)
         messages = {
             "command": f"This is now the command room: {label}",
             "help": f"This is now the help room, where everyone can use !help: {label}",
-            "root": f"This space is now the root space and is managed: {label}",
+            "root": f"This space is now the root space and is managed: {label}\n"
+            "Rooms already in it (and in its subspaces) are imported into the tree.",
+            "management": f"This is now the management space: {label}\n"
+            "Every managed room is added to it as a child.",
         }
         message = messages[kind]
-        if kind == "root" and state is not None and not state.is_space:
+        if kind in ("root", "management") and state is not None and not state.is_space:
             message += "\nNote: this room is not a space."
         return self._apply(Change(message, rooms))
 
@@ -896,6 +939,184 @@ class Services:
                 stmt = stmt.where(AuditLog.actor == actor)
             return list((await s.scalars(stmt)).all())
 
+    # ------------------------------------------------------------------ space tree
+
+    async def tree(self) -> TreeView:
+        tree = await load_tree(self.db)
+        async with self.db.session() as s:
+            rooms = {r.room_id: r for r in (await s.scalars(select(Room))).all()}
+        nodes: list[TreeNode] = []
+
+        def walk(room_id: str, depth: int) -> None:
+            for child in tree.children_of(room_id):
+                room = rooms.get(child)
+                nodes.append(
+                    TreeNode(
+                        child,
+                        room.name if room else None,
+                        bool(room and room.is_space),
+                        bool(room and room.managed),
+                        depth,
+                        tree.position.get(child, 0),
+                        room_id,
+                    )
+                )
+                if room and room.is_space and depth < 20:
+                    walk(child, depth + 1)
+
+        if tree.root:
+            walk(tree.root, 1)
+        placed = {n.room_id for n in nodes} | ({tree.root} if tree.root else set())
+        excluded = placed | {tree.management}
+        ordered = sorted(rooms.values(), key=lambda r: (r.name or r.room_id).lower())
+        return TreeView(
+            root=tree.root,
+            nodes=nodes,
+            detached=[r for r in ordered if tree.parent_of.get(r.room_id, "") is None],
+            outside=[
+                r for r in ordered if r.room_id not in excluded and r.room_id not in tree.parent_of
+            ],
+            spaces=[r for r in ordered if r.is_space and r.room_id != tree.management],
+        )
+
+    async def _tree_and_space(self, space_ref: str) -> tuple[Tree, Room]:
+        space = await self.resolve_room(space_ref)
+        if not space.is_space:
+            raise ServiceError(f"{self.room_label(space.room_id, space.name)} is not a space.")
+        return await load_tree(self.db), space
+
+    async def space_add(self, space_ref: str, room_refs: list[str], actor: str) -> Change:
+        tree, space = await self._tree_and_space(space_ref)
+        rooms = [await self.resolve_room(ref) for ref in room_refs]
+        async with self.db.session() as s:
+            siblings = [tree.position.get(c, 0) for c in tree.children_of(space.room_id)]
+            position = max(siblings, default=-1) + 1
+            lines = []
+            for room in rooms:
+                if room.room_id == space.room_id or space.room_id in tree.descendants(room.room_id):
+                    raise ServiceError(
+                        f"Can't put {self.room_label(space.room_id, space.name)} inside "
+                        f"{self.room_label(room.room_id, room.name)}: that would be a loop."
+                    )
+                if room.room_id == tree.root:
+                    raise ServiceError("The root space can't be put inside another space.")
+                row = await s.get(Hierarchy, room.room_id)
+                if row is None:
+                    row = Hierarchy(child_id=room.room_id)
+                    s.add(row)
+                row.parent_id, row.position = space.room_id, position
+                position += 1
+                lines.append(
+                    f"{self.room_label(room.room_id, room.name)} → "
+                    f"{self.room_label(space.room_id, space.name)}"
+                )
+            self._audit(s, actor, "tree.add", space=space.room_id, rooms=[r.room_id for r in rooms])
+        message = "\n".join(lines)
+        if space.room_id != tree.root and space.room_id not in tree.spaces():
+            message += "\nNote: that space isn't part of the root space's tree yet."
+        return self._apply(Change(message, {space.room_id, *(r.room_id for r in rooms)}))
+
+    async def space_remove(self, room_refs: list[str], actor: str) -> Change:
+        tree = await load_tree(self.db)
+        rooms = [await self.resolve_room(ref) for ref in room_refs]
+        async with self.db.session() as s:
+            for room in rooms:
+                if room.room_id == tree.root:
+                    raise ServiceError("The root space is the top of the tree.")
+                row = await s.get(Hierarchy, room.room_id)
+                if row is None:
+                    row = Hierarchy(child_id=room.room_id)
+                    s.add(row)
+                row.parent_id = None
+            self._audit(s, actor, "tree.remove", rooms=[r.room_id for r in rooms])
+        names = ", ".join(self.room_label(r.room_id, r.name) for r in rooms)
+        old_parents = {p for r in rooms if (p := tree.parent_of.get(r.room_id))}
+        return self._apply(
+            Change(f"Taken out of the tree: {names}", old_parents | {r.room_id for r in rooms})
+        )
+
+    async def space_order(self, room_ref: str, position: int, actor: str) -> Change:
+        if not 0 <= position <= 9999:
+            raise ServiceError("The position must be between 0 and 9999.")
+        room = await self.resolve_room(room_ref)
+        async with self.db.session() as s:
+            row = await s.get(Hierarchy, room.room_id)
+            if row is None or row.parent_id is None:
+                raise ServiceError("That room isn't in the tree. Use !space add first.")
+            row.position = position
+            parent = row.parent_id
+            self._audit(s, actor, "tree.order", room_id=room.room_id, position=position)
+        return self._apply(
+            Change(
+                f"{self.room_label(room.room_id, room.name)} is now at position {position}.",
+                {parent, room.room_id},
+            )
+        )
+
+    async def create_room(
+        self, name: str, parent_ref: str | None, is_space: bool, actor: str
+    ) -> Change:
+        if self.creator is None:
+            raise ServiceError("Creating rooms isn't available.")
+        name = name.strip()
+        if not name:
+            raise ServiceError("Give the room a name.")
+        parent = None
+        if parent_ref:
+            _, parent = await self._tree_and_space(parent_ref)
+        admins = [a.user_id for a in await self.list_admins() if a.user_id != self.bot_id]
+        body: dict[str, Any] = {
+            "name": name,
+            "preset": "private_chat",
+            "room_version": self.new_room_version,
+            "invite": admins,
+            "creation_content": {"type": "m.space"} if is_space else {},
+        }
+        power: dict[str, Any] = {"events": {"m.room.power_levels": 90}}
+        if _creators_privileged(self.new_room_version):
+            # Room v12+: creators have unlimited power and can't be listed in "users".
+            body["creation_content"]["additional_creators"] = admins
+        else:
+            power["users"] = {self.bot_id: 90, **{a: 100 for a in admins}}
+        body["power_level_content_override"] = power
+        try:
+            room_id = await self.creator.create_room(body)
+        except MatrixError as e:
+            raise ServiceError(f"The homeserver refused to create the room: {e.error}") from e
+        async with self.db.session() as s:
+            room = await s.get(Room, room_id)
+            if room is None:
+                room = Room(room_id=room_id)
+                s.add(room)
+            room.name, room.is_space, room.managed = name, is_space, True
+            await s.flush()  # the hierarchy row points at this room
+            if parent is not None:
+                tree = await load_tree(self.db)
+                siblings = [tree.position.get(c, 0) for c in tree.children_of(parent.room_id)]
+                s.add(
+                    Hierarchy(
+                        child_id=room_id,
+                        parent_id=parent.room_id,
+                        position=max(siblings, default=-1) + 1,
+                    )
+                )
+            self._audit(
+                s,
+                actor,
+                "room.create",
+                room_id=room_id,
+                name=name,
+                space=is_space,
+                parent=parent.room_id if parent else None,
+            )
+        kind = "space" if is_space else "room"
+        where = f" inside {self.room_label(parent.room_id, parent.name)}" if parent else ""
+        message = (
+            f"Created the {kind} {self.room_label(room_id, name)}{where}. It's managed; "
+            "give roles access with !room grant."
+        )
+        return self._apply(Change(message, {room_id} | ({parent.room_id} if parent else set())))
+
     # ------------------------------------------------------------------ status
 
     async def status(self) -> Status:
@@ -920,6 +1141,7 @@ class Services:
             root=await label(ROOT_SPACE_KEY),
             command_room=await label(COMMAND_ROOM_KEY),
             help_room=await label(HELP_ROOM_KEY),
+            management=await label(MANAGEMENT_SPACE_KEY),
         )
 
     def sync(self, room_id: str | None = None) -> Change:
@@ -933,3 +1155,9 @@ def _template_values(data: dict[str, Any]) -> list[int]:
     for value in data.values():
         values.extend(value.values() if isinstance(value, dict) else [value])
     return values
+
+
+def _creators_privileged(room_version: str) -> bool:
+    from matrix_bot.matrix.state import creators_are_privileged
+
+    return creators_are_privileged(room_version)

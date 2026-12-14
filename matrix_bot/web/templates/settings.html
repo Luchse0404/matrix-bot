@@ -3,7 +3,7 @@
 {% block content %}
 <h1>Settings</h1>
 <p class="muted">The same as <code>!setup</code> in chat. The bot must already be in the room.</p>
-{% for kind, label, current in [("root", "Root space", status.root), ("command", "Command room", status.command_room), ("help", "Help room", status.help_room)] %}
+{% for kind, label, current in [("root", "Root space", status.root), ("command", "Command room", status.command_room), ("help", "Help room", status.help_room), ("management", "Management space", status.management)] %}
 <form method="post" class="panel row">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="{{ kind }}">
   <strong style="width: 130px">{{ label }}</strong>

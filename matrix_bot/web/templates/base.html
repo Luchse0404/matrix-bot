@@ -69,7 +69,7 @@ form.inline { display: inline; }
   <strong>Role bot</strong>
   <nav>
     {% set here = request.url.path %}
-    {% for path, label in [("/", "Overview"), ("/grid", "Access grid"), ("/roles", "Roles"), ("/users", "Users"), ("/rooms", "Rooms"), ("/bans", "Bans"), ("/templates", "Templates"), ("/admins", "Admins"), ("/settings", "Settings"), ("/audit", "Audit log")] %}
+    {% for path, label in [("/", "Overview"), ("/grid", "Access grid"), ("/roles", "Roles"), ("/users", "Users"), ("/rooms", "Rooms"), ("/tree", "Spaces"), ("/bans", "Bans"), ("/templates", "Templates"), ("/admins", "Admins"), ("/settings", "Settings"), ("/audit", "Audit log")] %}
       <a href="{{ path }}" class="{{ 'active' if (here == path or (path != '/' and here.startswith(path))) }}">{{ label }}</a>
     {% endfor %}
   </nav>

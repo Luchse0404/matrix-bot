@@ -79,6 +79,8 @@ async def run(settings: Settings) -> None:
             bot_id=settings.matrix_user_id,
             max_level=settings.max_power_level,
             grace=timedelta(days=settings.grace_days),
+            creator=client,
+            new_room_version=settings.new_room_version,
         )
         syntax = BangSyntax()
         dispatcher = Dispatcher(build_registry(services, syntax), syntax, services, client)

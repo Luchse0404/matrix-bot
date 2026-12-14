@@ -172,7 +172,12 @@ class ObservedLevel(Base):
 
 
 class Hierarchy(Base):
-    """Tree of the root space. Each child has exactly one parent."""
+    """Tree of the root space. Each child has at most one parent.
+
+    `parent_id` NULL means the room was explicitly taken out of the tree: the bot removes
+    it from every space in the tree and doesn't re-import it. Rooms without a row are
+    left alone (and imported if they show up as a child of a space in the tree).
+    """
 
     __tablename__ = "hierarchy"
     __table_args__ = (CheckConstraint("parent_id <> child_id", name="no_self_parent"),)
@@ -180,7 +185,7 @@ class Hierarchy(Base):
     child_id: Mapped[str] = mapped_column(
         ForeignKey("rooms.room_id", ondelete="CASCADE"), primary_key=True
     )
-    parent_id: Mapped[str] = mapped_column(
+    parent_id: Mapped[str | None] = mapped_column(
         ForeignKey("rooms.room_id", ondelete="CASCADE"), index=True
     )
     position: Mapped[int] = mapped_column(Integer, default=0)

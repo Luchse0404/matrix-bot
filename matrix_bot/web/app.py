@@ -477,6 +477,42 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
             )
         return back("/templates", msg=change.message)
 
+    # ------------------------------------------------------------------ space tree
+
+    @app.get("/tree", response_class=HTMLResponse)
+    async def tree(request: Request) -> Response:
+        user, session = await admin(request)
+        return page(request, "tree.html", user, session, view=await services.tree())
+
+    @app.post("/tree")
+    async def tree_update(request: Request) -> Response:
+        user, session = await admin(request)
+        f = await form(request, session)
+        action = f.get("action")
+        room_id = str(f.get("room_id", ""))
+        if action == "move":
+            parent = str(f.get("parent_id", ""))
+            if not parent:
+                return await run("/tree", services.space_remove([room_id], user))
+            return await run("/tree", services.space_add(parent, [room_id], user))
+        if action == "order":
+            try:
+                position = int(str(f.get("position", "")))
+            except ValueError:
+                return back("/tree", error="The position must be a number.")
+            return await run("/tree", services.space_order(room_id, position, user))
+        if action == "create":
+            return await run(
+                "/tree",
+                services.create_room(
+                    str(f.get("name", "")),
+                    str(f.get("parent_id", "")) or None,
+                    f.get("kind") == "space",
+                    user,
+                ),
+            )
+        return back("/tree", error="Unknown action.")
+
     # ------------------------------------------------------------------ settings / audit
 
     @app.get("/settings", response_class=HTMLResponse)
