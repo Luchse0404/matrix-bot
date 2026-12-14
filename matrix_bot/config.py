@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     login_link_minutes: int = 15
 
     # --- Behaviour ------------------------------------------------------
+    # Outgoing writes (state events, invites, kicks, ...). 429 responses pause all requests
+    # for exactly as long as the homeserver asks, so these only need to be roughly right.
+    write_rate_per_second: float = Field(default=1.0, gt=0)
+    write_burst: int = Field(default=10, ge=1)
+    sync_timeout_seconds: int = Field(default=30, ge=0, le=120)
+
     reconcile_debounce_seconds: float = 5.0
     full_sweep_minutes: int = 15
     grace_days: int = 7
