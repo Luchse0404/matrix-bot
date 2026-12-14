@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<div class="panel" style="max-width: 460px; margin: 40px auto;">
+  <h1>Log in</h1>
+  {% if sent %}
+    <p>If that account is an admin, the bot has sent it a login link by direct message.
+    The link works once and expires soon.</p>
+    <p class="muted">Nothing arrived? Check the invites in your Matrix client, then try again in a minute.</p>
+  {% else %}
+    <p class="muted">Enter your Matrix ID. If you're an admin, the bot sends you a login link by direct message.</p>
+    <form method="post" action="/login" class="row">
+      <input type="text" name="user_id" placeholder="@you:example.org" required autofocus style="flex: 1" autocomplete="username">
+      <button>Send link</button>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}

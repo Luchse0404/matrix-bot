@@ -200,6 +200,16 @@ class Ban(Base):
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
 
 
+class DirectRoom(Base):
+    """The bot's DM room with a user (login links). Not registered as a community room."""
+
+    __tablename__ = "direct_rooms"
+
+    user_id: Mapped[str] = mapped_column(MATRIX_ID, primary_key=True)
+    room_id: Mapped[str] = mapped_column(MATRIX_ID, unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Controller(Base):
     """User IDs allowed to command the bot and log into the web UI."""
 

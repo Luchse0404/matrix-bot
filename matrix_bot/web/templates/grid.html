@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Access grid{% endblock %}
+{% block content %}
+<h1>Access grid</h1>
+<p class="muted">Managed rooms × roles. Enter a power level (0–{{ max_level }}) to give a role access to a room;
+leave a cell empty for no access. The highest level of a user's roles wins. Changes are applied in one batch.</p>
+{% if not grid.rooms or not grid.roles %}
+<p class="muted">You need at least one managed room and one role.</p>
+{% else %}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="grid-wrap"><table class="grid">
+    <tr><th>Room</th>{% for role in grid.roles %}<th><a href="/roles/{{ role.name|q }}">{{ role.name }}</a></th>{% endfor %}</tr>
+    {% for room in grid.rooms %}
+    <tr>
+      <td><a href="/rooms/{{ room.room_id|q }}">{{ room.name or room.room_id }}</a>{% if room.is_space %} <span class="tag">space</span>{% endif %}</td>
+      {% for role in grid.roles %}
+      {% set level = grid.levels.get((room.room_id, role.id)) %}
+      <td><input type="number" min="0" max="{{ max_level }}" placeholder=" " aria-label="{{ role.name }} in {{ room.name or room.room_id }}"
+           name="g|{{ room.room_id }}|{{ role.id }}" value="{{ level if level is not none else '' }}"></td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </table></div>
+  <p><button>Save changes</button></p>
+</form>
+{% endif %}
+{% endblock %}

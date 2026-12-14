@@ -188,6 +188,11 @@ class Reconciler:
             async with self.db.session() as s:
                 s.add(
                     AuditLog(
-                        actor="system", action="reconcile", details={"room_id": room_id, **done}
+                        actor="system",
+                        action="reconcile",
+                        details={
+                            "room_id": room_id,
+                            **{k: (True if k == "power_levels" else v) for k, v in done.items()},
+                        },
                     )
                 )

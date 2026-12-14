@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{{ template.name if template else "New template" }}{% endblock %}
+{% block content %}
+<p><a href="/templates">← Templates</a></p>
+<h1>{{ template.name if template else "New template" }}</h1>
+<form method="post" action="/templates" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if template %}<input type="hidden" name="template_id" value="{{ template.id }}">{% endif %}
+  <p><label>Name<br><input type="text" name="name" value="{{ name or (template.name if template else '') }}" required></label></p>
+  <p><label>Power levels (JSON)<br><textarea name="body" rows="16" spellcheck="false">{{ body }}</textarea></label></p>
+  <p class="muted">Allowed keys: ban, kick, redact, invite, events_default, state_default, users_default,
+  events and notifications (objects of name → level). Levels are 0–100; values above 90 can't be changed by the bot and are skipped.</p>
+  <div class="row"><button>Save</button>
+  {% if template %}<button class="danger" name="action" value="delete" formnovalidate>Delete</button>{% endif %}</div>
+</form>
+{% endblock %}

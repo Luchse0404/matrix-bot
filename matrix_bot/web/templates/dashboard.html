@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+<div class="stats">
+  <div class="stat"><div class="n">{{ status.managed }}</div><div class="muted">managed rooms</div></div>
+  <div class="stat"><div class="n">{{ status.unmanaged }}</div><div class="muted">rooms not managed</div></div>
+  <div class="stat"><div class="n">{{ roles|length }}</div><div class="muted">roles</div></div>
+  <div class="stat"><div class="n">{{ status.problems|length }}</div><div class="muted">rooms with problems</div></div>
+</div>
+<div class="panel">
+  <table>
+    <tr><th>Root space</th><td>{{ status.root or "not set" }}</td></tr>
+    <tr><th>Command room</th><td>{{ status.command_room or "not set" }}</td></tr>
+    <tr><th>Help room</th><td>{{ status.help_room or "not set" }}</td></tr>
+    <tr><th>Waiting for update</th><td>{{ status.pending }}</td></tr>
+  </table>
+  <form method="post" action="/sync" style="margin-top: 12px;"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Check all rooms now</button></form>
+</div>
+<h2>Problems</h2>
+{% if status.problems %}
+<div class="panel"><table>
+  <tr><th>Room</th><th>Problem</th></tr>
+  {% for room, problems in status.problems.items() %}
+    {% for p in problems %}<tr><td>{{ room }}</td><td class="warn">{{ p }}</td></tr>{% endfor %}
+  {% endfor %}
+</table></div>
+{% else %}<p class="muted">No problems found.</p>{% endif %}
+{% endblock %}

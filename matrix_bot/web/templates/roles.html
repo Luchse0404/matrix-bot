@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Roles{% endblock %}
+{% block content %}
+<h1>Roles</h1>
+<div class="panel">
+  <table>
+    <tr><th>Role</th><th>Description</th><th>Members</th><th>Rooms</th></tr>
+    {% for r in roles %}
+    <tr>
+      <td><a href="/roles/{{ r.role.name|q }}">{{ r.role.name }}</a>{% if r.role.is_default %} <span class="tag">default</span>{% endif %}</td>
+      <td class="muted">{{ r.role.description }}</td><td>{{ r.members }}</td><td>{{ r.rooms }}</td>
+    </tr>
+    {% else %}<tr><td colspan="4" class="muted">No roles yet.</td></tr>{% endfor %}
+  </table>
+</div>
+<h2>New role</h2>
+<form method="post" action="/roles" class="panel row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="text" name="name" placeholder="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}">
+  <input type="text" name="description" placeholder="description (optional)" style="flex: 1">
+  <button>Create</button>
+</form>
+{% endblock %}

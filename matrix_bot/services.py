@@ -7,13 +7,14 @@ Errors meant for the user are raised as ServiceError with a readable message.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from matrix_bot.db import Database
 from matrix_bot.db.base import utcnow
@@ -29,6 +30,7 @@ from matrix_bot.db.models import (
     Template,
     User,
     UserRole,
+    WebSession,
 )
 from matrix_bot.ids import is_room_id, is_user_id
 from matrix_bot.matrix.client import MatrixError
@@ -46,6 +48,16 @@ ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 DURATION_RE = re.compile(r"(\d+)([smhdw])")
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 REINVITE_COOLDOWN = timedelta(minutes=10)
+TEMPLATE_INT_KEYS = (
+    "ban",
+    "kick",
+    "redact",
+    "invite",
+    "events_default",
+    "state_default",
+    "users_default",
+)
+TEMPLATE_DICT_KEYS = ("events", "notifications")
 
 
 class ServiceError(Exception):
@@ -129,6 +141,13 @@ class RoomInfo:
     problems: list[str]
     members: int | None
     is_root: bool
+
+
+@dataclass
+class Grid:
+    rooms: list[Room]
+    roles: list[Role]
+    levels: dict[tuple[str, int], int]  # (room_id, role_id) -> level
 
 
 @dataclass
@@ -688,6 +707,195 @@ class Services:
             bans = (await s.scalars(select(Ban).order_by(Ban.created_at))).all()
         return [b for b in bans if b.expires_at is None or b.expires_at > now]
 
+    # ------------------------------------------------------------------ web UI helpers
+
+    async def list_users(self, query: str = "") -> list[tuple[User, list[str]]]:
+        async with self.db.session() as s:
+            stmt = select(User).order_by(User.user_id)
+            if query:
+                like = f"%{query.lower()}%"
+                stmt = stmt.where(
+                    func.lower(User.user_id).like(like)
+                    | func.lower(func.coalesce(User.display_name, "")).like(like)
+                )
+            users = (await s.scalars(stmt)).all()
+            return [(u, [r.name for r in u.roles]) for u in users]
+
+    async def set_role_description(self, name: str, description: str, actor: str) -> Change:
+        async with self.db.session() as s:
+            role = await self._role(s, name)
+            role.description = description
+            self._audit(s, actor, "role.describe", role=role.name)
+        return Change(f"Updated the description of '{role.name}'.")
+
+    async def add_admin(self, user_id: str, actor: str) -> Change:
+        require_user_id(user_id)
+        async with self.db.session() as s:
+            if await s.get(Controller, user_id) is not None:
+                raise ServiceError(f"{user_id} is already an admin.")
+            s.add(Controller(user_id=user_id, added_by=actor))
+            self._audit(s, actor, "controller.add", user_id=user_id)
+        return Change(f"{user_id} is now an admin.")
+
+    async def remove_admin(self, user_id: str, actor: str) -> Change:
+        async with self.db.session() as s:
+            row = await s.get(Controller, user_id)
+            if row is None:
+                raise ServiceError(f"{user_id} is not an admin.")
+            count = await s.scalar(select(func.count()).select_from(Controller)) or 0
+            if count <= 1:
+                raise ServiceError("You can't remove the last admin.")
+            await s.delete(row)
+            await s.execute(delete(WebSession).where(WebSession.user_id == user_id))
+            self._audit(s, actor, "controller.remove", user_id=user_id)
+        return Change(f"{user_id} is no longer an admin and has been logged out.")
+
+    async def grid(self) -> Grid:
+        """Managed rooms × roles with the power level of every grant."""
+        async with self.db.session() as s:
+            rooms = (await s.scalars(select(Room).where(Room.managed.is_(True)))).all()
+            roles = (await s.scalars(select(Role).order_by(func.lower(Role.name)))).all()
+            levels = {
+                (g.room_id, g.role_id): g.power_level
+                for g in (await s.scalars(select(RoomRole))).all()
+            }
+        rooms = sorted(rooms, key=lambda r: (not r.is_space, (r.name or r.room_id).lower()))
+        return Grid(list(rooms), list(roles), levels)
+
+    async def set_grid(self, wanted: dict[tuple[str, int], int | None], actor: str) -> Change:
+        """Apply many grant changes at once. None removes the grant."""
+        for level in wanted.values():
+            if level is not None and not 0 <= level <= self.max_level:
+                raise ServiceError(f"Levels must be between 0 and {self.max_level}.")
+        changed_rooms: set[str] = set()
+        added = updated = removed = 0
+        async with self.db.session() as s:
+            rooms = set((await s.scalars(select(Room.room_id))).all())
+            roles = set((await s.scalars(select(Role.id))).all())
+            current = {(g.room_id, g.role_id): g for g in (await s.scalars(select(RoomRole))).all()}
+            for (room_id, role_id), level in wanted.items():
+                if room_id not in rooms or role_id not in roles:
+                    continue  # deleted meanwhile
+                grant = current.get((room_id, role_id))
+                if level is None and grant is not None:
+                    await s.delete(grant)
+                    removed += 1
+                elif level is not None and grant is None:
+                    s.add(RoomRole(room_id=room_id, role_id=role_id, power_level=level))
+                    added += 1
+                elif level is not None and grant is not None and grant.power_level != level:
+                    grant.power_level = level
+                    updated += 1
+                else:
+                    continue
+                changed_rooms.add(room_id)
+            if changed_rooms:
+                self._audit(
+                    s,
+                    actor,
+                    "grid.update",
+                    added=added,
+                    updated=updated,
+                    removed=removed,
+                    rooms=sorted(changed_rooms),
+                )
+        if not changed_rooms:
+            return Change("Nothing changed.")
+        return self._apply(
+            Change(f"Saved: {added} added, {updated} changed, {removed} removed.", changed_rooms)
+        )
+
+    @staticmethod
+    def parse_template(text: str) -> dict[str, Any]:
+        try:
+            data = json.loads(text or "{}")
+        except json.JSONDecodeError as e:
+            raise ServiceError(f"That isn't valid JSON: {e.msg} (line {e.lineno}).") from e
+        if not isinstance(data, dict):
+            raise ServiceError("A template must be a JSON object.")
+        for key, value in data.items():
+            if key in TEMPLATE_INT_KEYS:
+                values = {key: value}
+            elif key in TEMPLATE_DICT_KEYS:
+                if not isinstance(value, dict):
+                    raise ServiceError(f"'{key}' must be an object of name → level.")
+                values = {f"{key}.{k}": v for k, v in value.items()}
+            elif key == "users":
+                raise ServiceError("Templates can't contain 'users'; levels come from roles.")
+            else:
+                raise ServiceError(f"Unknown key '{key}'.")
+            for name, v in values.items():
+                if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100:
+                    raise ServiceError(f"'{name}' must be a whole number from 0 to 100.")
+        return data
+
+    async def save_template(
+        self, name: str, text: str, actor: str, template_id: int | None = None
+    ) -> Change:
+        name = name.strip()
+        if not ROLE_NAME_RE.match(name):
+            raise ServiceError("Template names use letters, digits, '-', '_' and '.'.")
+        data = self.parse_template(text)
+        async with self.db.session() as s:
+            clash = (
+                await s.scalars(select(Template).where(func.lower(Template.name) == name.lower()))
+            ).first()
+            if clash is not None and clash.id != template_id:
+                raise ServiceError(f"A template called '{clash.name}' already exists.")
+            if template_id is None:
+                template = Template(name=name, power_levels=data)
+                s.add(template)
+                await s.flush()
+            else:
+                template = await s.get(Template, template_id)
+                if template is None:
+                    raise ServiceError("That template no longer exists.")
+                template.name, template.power_levels = name, data
+            rooms = set(
+                (await s.scalars(select(Room.room_id).where(Room.template_id == template.id))).all()
+            )
+            self._audit(s, actor, "template.save", template=name)
+        note = (
+            " Values above 90 can't be changed by the bot and are skipped."
+            if any(v > 90 for v in _template_values(data))
+            else ""
+        )
+        return self._apply(Change(f"Saved template '{name}'.{note}", rooms))
+
+    async def delete_template(self, template_id: int, actor: str) -> Change:
+        async with self.db.session() as s:
+            template = await s.get(Template, template_id)
+            if template is None:
+                raise ServiceError("That template no longer exists.")
+            rooms = set(
+                (await s.scalars(select(Room.room_id).where(Room.template_id == template.id))).all()
+            )
+            await s.delete(template)
+            self._audit(s, actor, "template.delete", template=template.name)
+        return self._apply(
+            Change(
+                f"Deleted template '{template.name}'. Its rooms keep their current settings.", rooms
+            )
+        )
+
+    async def get_template(self, template_id: int) -> Template:
+        async with self.db.session() as s:
+            template = await s.get(Template, template_id)
+        if template is None:
+            raise ServiceError("That template no longer exists.")
+        return template
+
+    async def audit_log(
+        self, limit: int = 200, action: str = "", actor: str = ""
+    ) -> list[AuditLog]:
+        async with self.db.session() as s:
+            stmt = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
+            if action:
+                stmt = stmt.where(AuditLog.action.like(f"{action}%"))
+            if actor:
+                stmt = stmt.where(AuditLog.actor == actor)
+            return list((await s.scalars(stmt)).all())
+
     # ------------------------------------------------------------------ status
 
     async def status(self) -> Status:
@@ -718,3 +926,10 @@ class Services:
         rooms = {room_id} if room_id else {ALL_ROOMS}
         what = self.room_label(room_id) if room_id else "all managed rooms"
         return self._apply(Change(f"Checking {what} now.", rooms))
+
+
+def _template_values(data: dict[str, Any]) -> list[int]:
+    values: list[int] = []
+    for value in data.values():
+        values.extend(value.values() if isinstance(value, dict) else [value])
+    return values

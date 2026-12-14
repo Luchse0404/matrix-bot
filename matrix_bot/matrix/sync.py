@@ -17,7 +17,7 @@ from sqlalchemy import delete, select
 
 from matrix_bot.db import Database
 from matrix_bot.db.base import utcnow
-from matrix_bot.db.models import Controller, ObservedLevel, Room
+from matrix_bot.db.models import Controller, DirectRoom, ObservedLevel, Room
 from matrix_bot.matrix.client import MatrixClient, MatrixConnectionError, MatrixError
 from matrix_bot.matrix.state import StateCache
 
@@ -176,13 +176,15 @@ class SyncLoop:
         if not (result.new_rooms or result.changed_rooms):
             return
         async with self.db.session() as s:
+            # DM rooms (login links) are not community rooms.
+            direct = set((await s.scalars(select(DirectRoom.room_id))).all())
             known = {
                 r.room_id: r
                 for r in (
                     await s.scalars(select(Room).where(Room.room_id.in_(result.changed_rooms)))
                 ).all()
             }
-            for room_id in sorted(result.changed_rooms):
+            for room_id in sorted(result.changed_rooms - direct):
                 state = self.cache.get(room_id)
                 if state is None:
                     continue
@@ -196,7 +198,7 @@ class SyncLoop:
 
             await s.flush()
             now = utcnow()
-            for room_id in sorted(result.power_level_rooms):
+            for room_id in sorted(result.power_level_rooms - direct):
                 state = self.cache.get(room_id)
                 if state is None:
                     continue

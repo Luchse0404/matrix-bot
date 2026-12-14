@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<div class="panel" style="max-width: 460px; margin: 40px auto;">
+  <h1>Log in</h1>
+  {% if link_user %}
+    <p>Log in as <strong>{{ link_user }}</strong>? You'll stay logged in on this browser for 30 days.</p>
+    <form method="post" action="/login/{{ token|q }}"><button>Log in</button></form>
+  {% else %}
+    <p>This link has expired or was already used.</p>
+    <p><a href="/login">Request a new link</a></p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -7,10 +7,10 @@ API.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
-> **Status:** phase 4 of 6. The bot keeps managed rooms in line with the
+> **Status:** phase 5 of 6. The bot keeps managed rooms in line with the
 > database, runs the user lifecycle (default role, leaving and returning, 7-day
-> cleanup, timed bans) and is controlled with chat commands. The web UI comes in
-> phase 5.
+> cleanup, timed bans) and is controlled with chat commands and a web UI. Space
+> hierarchy management comes in phase 6.
 
 ## Running with Docker
 
@@ -56,6 +56,36 @@ has unlimited power and isn't listed in the power levels. The bot handles this.
    !give @alice:example.org members
    ```
 5. `!help` lists every command; `!status` shows rooms with problems.
+
+### Web UI
+
+Open `http://127.0.0.1:8080` on the machine running the bot and enter your
+Matrix ID. If you're an admin, the bot sends you a login link by DM (accept its
+invite first). The link works once and expires after 15 minutes; after logging
+in you stay signed in for 30 days.
+
+The **access grid** shows every managed room against every role, so you can set
+many power levels at once. Admins are added and removed under **Admins**.
+
+To use it from elsewhere, put nginx in front and set `WEB_BASE_URL`:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name bot.example.org;
+    # ssl_certificate ...;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+```sh
+WEB_BASE_URL=https://bot.example.org   # in .env; cookies become Secure
+```
 
 ## Development
 

@@ -71,6 +71,7 @@ controllers      user_id PK                                  -- who may command 
 settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
 bans             user_id PK, reason, banned_by, created_at, expires_at NULL
                  -- applied to every managed room; NULL expires_at = permanent
+direct_rooms     user_id PK, room_id UNIQUE, created_at     -- bot's DMs (login links)
 web_sessions     token_hash PK, user_id, created_at, expires_at
 audit_log        id, ts, actor, action, details JSON
 ```
@@ -207,19 +208,28 @@ Admins are added and removed in the web UI only; `!admins` just lists them.
 ```
 
 ### Web UI
-- FastAPI with server-rendered templates (Jinja2 + htmx), so there's no
-  JavaScript build step.
+- FastAPI with server-rendered Jinja2 pages and plain HTML forms. No JavaScript
+  build step and no external resources (CDNs, fonts), so it works offline.
 - Runs **locally** by default (`http://localhost:8080`). It can be published
   behind a reverse proxy (nginx); `WEB_BASE_URL` sets the public address used in
   login links, and cookies are only marked `Secure` when that address is HTTPS.
-- **Login**: the user enters their Matrix ID, and the bot sends a **one-time
-  login link** by DM. This works with any homeserver. Only controllers can log
-  in.
-- After login, an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie keeps you
-  signed in for **30 days**. Sessions are stored server-side (hashed) and
-  revoked as soon as a user is removed from `controllers`.
-- Pages: roles, users ↔ roles, rooms ↔ roles/PL matrix, templates,
-  root-space tree editor, controllers, settings, audit log.
+- **Login:** the admin enters their Matrix ID, and the bot sends a **one-time
+  link** (valid 15 minutes) by DM. Every request gets the same answer, so the page
+  doesn't reveal who is an admin, and links are sent at most once a minute per
+  user. Opening the link shows a confirmation page; only its **Log in** button
+  uses the link. Homeservers and clients fetch links for URL previews, so a link
+  that logged in on GET would be used up before the admin clicks it.
+- After login, an `HttpOnly`, `SameSite=Lax` session cookie (plus `Secure`
+  behind HTTPS) keeps the admin signed in for **30 days**, not extended by use.
+  Sessions are stored server-side (hashed) and end as soon as the user is
+  removed as admin.
+- Every form carries a CSRF token derived from the session.
+- DM rooms are kept in `direct_rooms` and never registered as community rooms.
+- Pages: overview (status and problems), **access grid** (managed rooms × roles,
+  edit many power levels at once), roles, users (role checkboxes), rooms,
+  bans, templates (JSON editor with validation), admins, settings (root /
+  command / help room) and the audit log. The root-space tree editor comes with
+  phase 6.
 
 ## 9. Adding rooms
 

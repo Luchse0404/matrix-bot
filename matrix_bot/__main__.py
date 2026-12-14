@@ -21,11 +21,13 @@ from matrix_bot.db import Database
 from matrix_bot.lifecycle import Lifecycle, ensure_default_role
 from matrix_bot.matrix.auth import LoginError, ensure_login
 from matrix_bot.matrix.client import MatrixClient, RateLimiter
+from matrix_bot.matrix.dm import DirectMessages
 from matrix_bot.matrix.state import StateCache
 from matrix_bot.matrix.sync import SyncLoop
 from matrix_bot.reconcile.reconciler import Reconciler
 from matrix_bot.services import Services
-from matrix_bot.web.app import create_app
+from matrix_bot.web.app import WebDeps, create_app
+from matrix_bot.web.auth import Auth
 
 log = logging.getLogger("matrix_bot")
 
@@ -81,9 +83,25 @@ async def run(settings: Settings) -> None:
         syntax = BangSyntax()
         dispatcher = Dispatcher(build_registry(services, syntax), syntax, services, client)
         sync.add_listener(dispatcher.on_event)
+
+        auth = Auth(
+            db,
+            DirectMessages(client, db, cache),
+            base_url=settings.web_base_url,
+            session_days=settings.session_days,
+            link_minutes=settings.login_link_minutes,
+        )
         server = uvicorn.Server(
             uvicorn.Config(
-                create_app(db),
+                create_app(
+                    WebDeps(
+                        db=db,
+                        services=services,
+                        auth=auth,
+                        cookie_secure=settings.cookie_secure,
+                        session_days=settings.session_days,
+                    )
+                ),
                 host=settings.web_host,
                 port=settings.web_port,
                 log_level=settings.log_level.lower(),
@@ -95,9 +113,19 @@ async def run(settings: Settings) -> None:
             tg.create_task(sync.run())
             tg.create_task(reconciler.run())
             tg.create_task(lifecycle.run())
+            tg.create_task(_every(3600, auth.cleanup))
     finally:
         await client.close()
         await db.close()
+
+
+async def _every(seconds: float, job) -> None:  # type: ignore[no-untyped-def]
+    while True:
+        try:
+            await job()
+        except Exception:
+            log.exception("Periodic job %s failed", getattr(job, "__name__", job))
+        await asyncio.sleep(seconds)
 
 
 def main() -> None:
