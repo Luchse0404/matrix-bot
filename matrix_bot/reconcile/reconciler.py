@@ -55,6 +55,11 @@ class Reconciler:
         if self._dirty:
             self._wakeup.set()
 
+    @property
+    def pending(self) -> set[str]:
+        """Rooms waiting for the next reconcile batch ("*" means all)."""
+        return set(self._dirty)
+
     async def on_rooms_changed(self, room_ids: set[str]) -> None:
         self.mark_dirty(room_ids)
 

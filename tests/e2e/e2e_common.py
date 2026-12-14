@@ -23,7 +23,11 @@ class TestUser:
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def call(self, method: str, path: str, **kw):
-        r = httpx.request(method, HS + path, headers=self.headers, **kw)
+        for _ in range(20):
+            r = httpx.request(method, HS + path, headers=self.headers, **kw)
+            if r.status_code != 429:
+                break
+            time.sleep(r.json().get("retry_after_ms", 1000) / 1000)  # test users are limited too
         if r.status_code >= 400:
             raise RuntimeError(f"{self.id} {method} {path}: {r.status_code} {r.text}")
         return r.json()

@@ -57,7 +57,7 @@ are not encrypted, or at least the bot doesn't need to read them).
 
 ```
 users            user_id PK, display_name, first_seen, left_root_at NULL
-roles            id PK, name UNIQUE, description, color, is_default BOOL, can_ban BOOL
+roles            id PK, name UNIQUE, description, color, is_default BOOL
 user_roles       user_id FK, role_id FK                      PK(user_id, role_id)
 templates        id PK, name UNIQUE, power_levels JSON       -- thresholds, see §6
 rooms            room_id PK, name, is_space BOOL, template_id FK NULL,
@@ -107,10 +107,9 @@ How it works:
   treated as leaving.
 - A default role named `everyone` is created at startup if no default role
   exists.
-- **Timed bans:** a ban can have an expiry time. Roles with `can_ban` let their
-  holders hand out bans through the bot; the commands for that come with the
-  chat interface (phase 4). Bans a moderator makes by hand in a single room stay
-  untouched by the bot.
+- **Timed bans:** a ban can have an expiry time. Only admins (the controllers
+  listed in the web UI) can ban, with `!ban <@user> [duration] [reason]`. Bans a
+  moderator makes by hand in a single room stay untouched by the bot.
 
 ## 6. Room templates
 
@@ -171,27 +170,41 @@ in line with the database.
 
 ## 8. Interfaces
 
-The backend offers one internal service layer (`services/`). Both interfaces use
-only that layer.
+The backend offers one service layer (`matrix_bot/services.py`). Both interfaces
+use only that layer: every change is written to the database, recorded in the
+audit log, and the affected rooms are marked for the reconciler.
 
-### Chat (command room)
-Only user IDs in `controllers` can use it. These are managed in the web UI, and
-the first ones are set with the `BOT_INITIAL_CONTROLLERS` env var.
-Example commands:
+Commands are plain `!` messages, which work in every Matrix client. The syntax
+sits behind a small interface (`CommandSyntax`) and all commands are described
+in a registry, so another syntax or client-side command menus (MSC4391, still a
+proposal) can be added later without changing the commands. Replies are
+`m.notice` messages sent as replies to the command.
+
+Rooms are named by ID, alias or a unique part of their name (quote names with
+spaces). Role names are case-insensitive; users are full Matrix IDs.
+
+### Setup (admins, any room)
 ```
-!role list | create <name> | delete <name>
-!role give <@user> <role> | take <@user> <role>
-!user info <@user>
-!room info [room] | !room set <role> <pl> [room] | !room unset <role> [room]
-!sync [room]          # force a reconcile
+!setup command | help | root   # run inside the room in question
 ```
+
+### Command room (admins only; others are ignored silently)
+```
+!help [command]                   !status            !sync [room]
+!role list | info <role> | create <name> [description] | rename <old> <new>
+!role delete <role> confirm       !role default <role>
+!give <@user> <role…>             !take <@user> <role…>          !user info <@user>
+!room list | info <room> | manage <room> | unmanage <room>
+!room grant <room…> <role> [level]                 !room revoke <room…> <role>
+!room template <room> <template|none>              !templates
+!ban <@user> [duration] [reason]  !unban <@user>    !bans          !admins
+```
+Admins are added and removed in the web UI only; `!admins` just lists them.
 
 ### Help room (everyone)
 ```
-!reinvite             # invite me to every room my roles allow
-!myroles              # show my roles
+!help        !myroles        !reinvite   # once every 10 minutes per user
 ```
-(`!` rather than `/`, because Matrix clients intercept `/` commands.)
 
 ### Web UI
 - FastAPI with server-rendered templates (Jinja2 + htmx), so there's no
@@ -241,10 +254,11 @@ Example commands:
 matrix_bot/
   config.py        # env/YAML config
   db/              # models, session, alembic migrations
-  services/        # roles, users, rooms, templates – business logic
+  services.py      # roles, users, rooms, bans, status – business logic
+  lifecycle.py     # root-space membership, grace period, ban expiry
   matrix/          # client + rate limiter, state cache, sync loop, login
   reconcile/       # snapshot (DB), plan (pure rules), reconciler (worker)
-  commands/        # chat command parser
+  commands/        # framework (syntax, registry), built-in commands, dispatcher
   web/             # FastAPI app, templates, auth
   __main__.py
 Dockerfile

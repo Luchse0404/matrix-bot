@@ -12,11 +12,14 @@ RECONCILE_DEBOUNCE_SECONDS=1 python -m matrix_bot &
 python tests/e2e/check_reconciler.py /tmp/mb-e2e/bot/matrix-bot.db 12   # room version 12
 python tests/e2e/check_reconciler.py /tmp/mb-e2e/bot/matrix-bot.db 11   # room version 11
 python tests/e2e/check_lifecycle.py /tmp/mb-e2e/bot/matrix-bot.db       # ~2 minutes
+python tests/e2e/check_commands.py                                     # ~3 minutes
 ```
 
 `check_reconciler.py` creates a room as `@owner`, lets the bot join, configures roles directly in
 the database and checks invites, kicks, re-invites, rejected invites, power-level drift,
 the ban list and observed power levels. `check_lifecycle.py` sets up a public
 root space and an open room, then checks joining, leaving, returning within the
-grace period and a timed ban that expires. Later phases will replace the direct database
+grace period and a timed ban that expires. `check_commands.py` does everything
+through chat messages: setup, roles, room grants, the help room commands and a
+timed ban. Later phases will replace the direct database
 writes with chat commands.

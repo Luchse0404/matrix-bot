@@ -248,6 +248,10 @@ class MatrixClient:
 
     # ------------------------------------------------------------------ rooms
 
+    async def resolve_alias(self, alias: str) -> str:
+        data = await self.request("GET", f"/directory/room/{_q(alias)}")
+        return str(data["room_id"])
+
     async def get_state(self, room_id: str) -> list[JSON]:
         data = await self.request("GET", f"/rooms/{_q(room_id)}/state")
         return data if isinstance(data, list) else []  # type: ignore[return-value]
@@ -262,6 +266,13 @@ class MatrixClient:
             write=True,
         )
         return str(data.get("event_id", ""))
+
+    async def send_notice(self, room_id: str, text: str, reply_to: str | None = None) -> str:
+        """Send a plain-text m.notice (bots use notices so other bots ignore them)."""
+        content: JSON = {"msgtype": "m.notice", "body": text}
+        if reply_to:
+            content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
+        return await self.send_message(room_id, content)
 
     async def send_message(self, room_id: str, content: JSON) -> str:
         data = await self.request(
