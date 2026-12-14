@@ -1,0 +1,11 @@
+services:
+  matrix-bot:
+    image: ghcr.io/luchse0404/matrix-bot:latest
+    # build: .   # uncomment to build locally instead
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    ports:
+      # Web UI only on this machine. Put nginx in front to publish it.
+      - "127.0.0.1:8080:8080"
