@@ -33,6 +33,13 @@ are not encrypted, or at least the bot doesn't need to read them).
 - The bot only assigns levels from **0 to 89**. If it gave someone 90, that
   person would be equal to the bot, and the bot could never lower them again.
 - The bot never touches users with PL ≥ 90. Matrix wouldn't allow it anyway.
+- **Room requirement:** the bot can only change power levels if sending
+  `m.room.power_levels` requires **≤ 90**. New rooms default to 100, so lower it
+  when giving the bot PL 90 (Element: *Room settings → Roles & Permissions →
+  Change permissions*). The bot logs a warning for rooms where this is missing.
+- **Room version 12+:** room creators have unlimited power and are not listed in
+  the power levels at all. The bot recognises creators (including
+  `additional_creators`), never touches them and never adds them to the list.
 
 ## 3. Spaces
 
@@ -50,7 +57,7 @@ are not encrypted, or at least the bot doesn't need to read them).
 
 ```
 users            user_id PK, display_name, first_seen, left_root_at NULL
-roles            id PK, name UNIQUE, description, color, is_default BOOL
+roles            id PK, name UNIQUE, description, color, is_default BOOL, can_ban BOOL
 user_roles       user_id FK, role_id FK                      PK(user_id, role_id)
 templates        id PK, name UNIQUE, power_levels JSON       -- thresholds, see §6
 rooms            room_id PK, name, is_space BOOL, template_id FK NULL,
@@ -62,7 +69,8 @@ observed_levels  room_id FK, user_id, power_level, seen_at   PK(room_id, user_id
 hierarchy        parent_id FK(rooms), child_id FK(rooms), order  -- root-space tree
 controllers      user_id PK                                  -- who may command the bot
 settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
-bans             user_id PK, reason, banned_by, created_at   -- applied to every managed room
+bans             user_id PK, reason, banned_by, created_at, expires_at NULL
+                 -- applied to every managed room; NULL expires_at = permanent
 web_sessions     token_hash PK, user_id, created_at, expires_at
 audit_log        id, ts, actor, action, details JSON
 ```
@@ -84,11 +92,25 @@ The rules follow directly from these tables:
 | New user joins the root space | Create the `users` row and give them the **default role**. They're invited to all open rooms. |
 | User leaves a managed room (not the root space) | **Re-invite** them straight away, with no backoff. |
 | User **rejects** that invite | No further automatic invite (prevents a loop). The user can write `!reinvite` in the help room to be invited to all rooms they're entitled to. |
-| User leaves the root space | Set `left_root_at` and **kick** them from every managed room and subspace. They lose all access. |
+| User leaves the root space (also: rejects the root invite, or is kicked from it by someone other than the bot) | Set `left_root_at` and **kick** them from every managed room and subspace. They lose all access. |
 | User rejoins the root space within 7 days | Clear `left_root_at`. Their roles are still there, so their access is restored. |
-| 7 days after leaving | Delete their `user_roles` (and the `users` row). The grace period is set in `settings`. |
-| User is on the ban list | **Ban** them in the root space and every managed room. Removing them from the list unbans them everywhere. Their roles are kept. |
+| 7 days after leaving | Delete their `user_roles` (and the `users` row). The grace period is `GRACE_DAYS`. |
+| User is on the ban list | **Ban** them in the root space and every managed room. Removing them from the list unbans them everywhere and invites them back where their roles allow. Their roles are kept. |
+| Timed ban expires | Housekeeping (once a minute) deletes the ban; the bot then lifts it everywhere as above. |
 | User is in a room without a matching role | Kick them (unless their PL ≥ 90). |
+
+How it works:
+- The lifecycle is **state-driven**: whenever the root space's members change,
+  and after every start, the member list is compared with the `users` table. So
+  joins and leaves that happen while the bot is offline are picked up too.
+- A `leave` sent by the bot itself (an unban or a revoked invite) is never
+  treated as leaving.
+- A default role named `everyone` is created at startup if no default role
+  exists.
+- **Timed bans:** a ban can have an expiry time. Roles with `can_ban` let their
+  holders hand out bans through the bot; the commands for that come with the
+  chat interface (phase 4). Bans a moderator makes by hand in a single room stay
+  untouched by the bot.
 
 ## 6. Room templates
 
@@ -115,15 +137,33 @@ DB change / Matrix event ──► dirty-room set ──► debounce (≈5 s) �
    `power_levels` content built from the template and computed user levels.
    Entries for users with PL ≥ 90 are kept as they are.
 2. Read the current state from the sync cache.
-3. Compare them and send:
+3. Compare them and send, in this order:
    - **at most one** `m.room.power_levels` event, which covers every user change
      in that room;
-   - the invites and kicks needed.
+   - unbans, bans, kicks and invites.
 
-Rate limiting: all outgoing requests go through one queue with a token bucket.
-A `429 M_LIMIT_EXCEEDED` response pauses the queue for `retry_after_ms`.
-Because of the debounce, a bulk change (for example 50 users getting a role)
-becomes one power-levels event per affected room.
+After each successful action the bot updates its cache straight away, so a
+second pass before the server echoes the change doesn't repeat it. Failed
+actions are logged and skipped; the next pass tries again.
+
+**Bans:** the bot bans everyone on the ban list and lifts only bans it placed
+itself. Bans a moderator makes by hand in a single room are left alone.
+
+Rate limiting:
+- All writes take a token from one token bucket (`WRITE_RATE_PER_SECOND`,
+  `WRITE_BURST`).
+- A `429 M_LIMIT_EXCEEDED` with a wait of up to 30 s pauses **all** requests
+  for exactly that long, then retries.
+- Longer waits usually come from a narrow limit, such as how many invites one
+  user may receive. Those don't block the bot: only that action is deferred,
+  and the room is checked again once the wait is over.
+- Because of the debounce, a bulk change (for example 50 users getting a role)
+  becomes one power-levels event per affected room.
+
+Sync: the bot runs its own `/sync` loop and processes events strictly in order.
+On startup it does a full sync, then reads the state of every managed room
+directly, because homeservers may serve a cached initial sync for a short while
+after a restart.
 
 Room hierarchy: the reconciler also keeps the `m.space.child` /
 `m.space.parent` events of the management space (flat) and the root space (tree)
@@ -188,8 +228,10 @@ Example commands:
 
 ## 11. Tech stack and layout
 
-- Python 3.12, `mautrix` (client API, no E2EE), FastAPI + uvicorn,
-  SQLAlchemy 2 (async, aiosqlite), Alembic.
+- Python 3.12, a small built-in Matrix client on `httpx` (no E2EE), FastAPI +
+  uvicorn, SQLAlchemy 2 (async, aiosqlite), Alembic. `mautrix` was dropped: it
+  hides the server's retry time on rate limits and runs event handlers
+  concurrently, which breaks an ordered state cache.
 - One process: the Matrix sync loop, the reconciler and the web server run as
   asyncio tasks. SQLite runs in WAL mode on a mounted volume `/data`.
 - Docker: `python:3.12-slim`. GitHub Actions builds the image for amd64 and
@@ -200,7 +242,8 @@ matrix_bot/
   config.py        # env/YAML config
   db/              # models, session, alembic migrations
   services/        # roles, users, rooms, templates – business logic
-  matrix/          # client, sync handlers, reconciler, rate limiter
+  matrix/          # client + rate limiter, state cache, sync loop, login
+  reconcile/       # snapshot (DB), plan (pure rules), reconciler (worker)
   commands/        # chat command parser
   web/             # FastAPI app, templates, auth
   __main__.py

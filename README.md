@@ -7,8 +7,11 @@ API.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
-> **Status:** phase 1 of 6 (skeleton, database, Docker). The bot doesn't touch
-> Matrix yet.
+> **Status:** phase 3 of 6. The bot logs in, syncs, keeps managed rooms in line
+> with the database (power levels, invites, kicks, bans) and runs the user
+> lifecycle (default role, leaving and returning, 7-day cleanup, timed bans).
+> Roles and settings can only be edited directly in the database so far; chat
+> commands and the web UI come in phases 4 and 5.
 
 ## Running with Docker
 
@@ -28,8 +31,18 @@ public `https://` address.
 
 Create a normal Matrix account for the bot, then set either
 `MATRIX_ACCESS_TOKEN`, or `MATRIX_PASSWORD` to let the bot log in by itself.
-Give the bot power level **90** in every room it should manage. The owners keep
-**100**.
+In every room the bot should manage:
+
+1. Give the bot power level **90**. The owners keep **100**.
+2. Lower the level needed to **change permissions** (`m.room.power_levels`)
+   to **90**. New rooms require 100, so without this the bot can't change
+   anyone's level. In Element: *Room settings → Roles & Permissions*.
+3. Invite the bot from an account listed as a controller. It joins
+   automatically and registers the room as *unmanaged*; invites from anyone
+   else are rejected.
+
+In room version 12 (the default in new Synapse versions), whoever creates a room
+has unlimited power and isn't listed in the power levels. The bot handles this.
 
 ## Development
 
@@ -48,6 +61,8 @@ alembic revision --autogenerate -m "describe the change"
 ```
 
 Migrations run automatically when the bot starts.
+
+`tests/e2e/` has end-to-end checks against a throwaway Synapse in Docker.
 
 ## License
 
