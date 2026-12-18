@@ -104,10 +104,17 @@ async def test_datetimes_are_utc_aware(db):
         assert user.first_seen.tzinfo is not None
 
 
-async def test_seed_controllers_is_idempotent(db):
+async def test_seed_controllers_only_on_first_start(db):
     ids = ["@owner:example.org", "@friend:example.org"]
     assert await seed_controllers(db, ids) == ids
     assert await seed_controllers(db, ids) == []
     async with db.session() as s:
         rows = (await s.execute(select(Controller.user_id))).scalars().all()
-    assert sorted(rows) == sorted(ids)
+        assert sorted(rows) == sorted(ids)
+        # An admin removed in the web UI must not come back on the next restart.
+        await s.delete(await s.get(Controller, "@friend:example.org"))
+    assert await seed_controllers(db, ids) == []
+    async with db.session() as s:
+        assert (await s.execute(select(Controller.user_id))).scalars().all() == [
+            "@owner:example.org"
+        ]

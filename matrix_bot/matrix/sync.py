@@ -239,10 +239,20 @@ class SyncLoop:
             return
         async with self.db.session() as s:
             controllers = set((await s.scalars(select(Controller.user_id))).all())
+            # Rooms the bot has been in. For these, "rejecting" an invite would really be
+            # leaving the room, if the invite is stale (homeservers can serve a cached
+            # sync after a restart) and its sender is no longer an admin.
+            registered = set((await s.scalars(select(Room.room_id))).all())
+            registered |= set((await s.scalars(select(DirectRoom.room_id))).all())
         for room_id, inviter in invites:
             known = self.cache.get(room_id)
             if known is not None and known.membership(self.client.user_id) == "join":
                 continue  # stale invite from a cached sync response
+            if inviter not in controllers and room_id in registered:
+                log.warning(
+                    "Ignoring invite to known room %s from %s; not leaving it", room_id, inviter
+                )
+                continue
             try:
                 if inviter in controllers:
                     log.info("Joining %s (invited by controller %s)", room_id, inviter)

@@ -224,6 +224,8 @@ spaces). Role names are case-insensitive; users are full Matrix IDs.
 !space order <room> <position>
 ```
 Admins are added and removed in the web UI only; `!admins` just lists them.
+`BOT_INITIAL_CONTROLLERS` only seeds the first admins while there are none, so a
+removed admin doesn't come back on the next restart.
 
 ### Help room (everyone)
 ```
