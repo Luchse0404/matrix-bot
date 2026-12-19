@@ -8,7 +8,17 @@ from sqlalchemy import select
 
 from matrix_bot.db import Database
 from matrix_bot.db.base import utcnow
-from matrix_bot.db.models import Ban, Room, RoomRole, Setting, Template, User, UserRole
+from matrix_bot.db.models import (
+    Ban,
+    Hierarchy,
+    Room,
+    RoomRole,
+    Setting,
+    Template,
+    User,
+    UserRole,
+)
+from matrix_bot.reconcile.hierarchy import Tree
 from matrix_bot.reconcile.plan import RoomSpec, Snapshot
 
 ROOT_SPACE_KEY = "root_space_id"
@@ -63,4 +73,26 @@ async def load_snapshot(db: Database, bot_id: str, max_level: int) -> Snapshot:
         user_roles=active,
         departed=frozenset(departed),
         bans=bans,
+    )
+
+
+async def load_tree(db: Database) -> Tree:
+    async with db.session() as s:
+        settings = {
+            row.key: row.value
+            for row in (
+                await s.scalars(
+                    select(Setting).where(Setting.key.in_([ROOT_SPACE_KEY, MANAGEMENT_SPACE_KEY]))
+                )
+            ).all()
+        }
+        rooms = (await s.scalars(select(Room))).all()
+        rows = (await s.scalars(select(Hierarchy))).all()
+    return Tree(
+        root=settings.get(ROOT_SPACE_KEY),
+        management=settings.get(MANAGEMENT_SPACE_KEY),
+        parent_of={r.child_id: r.parent_id for r in rows},
+        position={r.child_id: r.position for r in rows},
+        is_space={r.room_id: r.is_space for r in rooms},
+        managed=frozenset(r.room_id for r in rooms if r.managed),
     )

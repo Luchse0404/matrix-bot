@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{% block title %}{% endblock %} · Role bot</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f8; --panel: #fff; --text: #1d1d20; --muted: #63636b; --line: #dcdce0;
+  --accent: #2f5fd0; --accent-text: #fff; --ok-bg: #e7f5ec; --ok: #1d6b3a;
+  --err-bg: #fdecec; --err: #a12626; --warn: #8a5a00; --cell: #eef2fc;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17171a; --panel: #212125; --text: #ececf0; --muted: #a0a0aa; --line: #3a3a41;
+    --accent: #7c9ef0; --accent-text: #111; --ok-bg: #18301f; --ok: #8fd6a6;
+    --err-bg: #3a1c1c; --err: #f0a3a3; --warn: #e5b558; --cell: #26304a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+header { background: var(--panel); border-bottom: 1px solid var(--line); }
+header .inner, main { max-width: 1100px; margin: 0 auto; padding: 0 20px; }
+header .inner { display: flex; align-items: center; gap: 18px; min-height: 52px; flex-wrap: wrap; }
+header strong { margin-right: 8px; }
+nav a { color: var(--muted); text-decoration: none; margin-right: 14px; }
+nav a.active, nav a:hover { color: var(--text); }
+header .who { margin-left: auto; color: var(--muted); font-size: 13px; display: flex; gap: 8px; align-items: center; }
+main { padding-top: 24px; padding-bottom: 48px; }
+h1 { font-size: 22px; margin: 0 0 16px; }
+h2 { font-size: 16px; margin: 28px 0 10px; }
+a { color: var(--accent); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+.muted { color: var(--muted); }
+.flash { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; white-space: pre-line; }
+.flash.ok { background: var(--ok-bg); color: var(--ok); }
+.flash.err { background: var(--err-bg); color: var(--err); }
+.warn { color: var(--warn); }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 13px; }
+code, .mono { font-family: ui-monospace, monospace; font-size: 13px; }
+input, select, textarea, button { font: inherit; color: inherit; }
+input[type=text], input[type=number], select, textarea {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+}
+textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 13px; }
+button { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+button.danger { background: transparent; color: var(--err); border: 1px solid var(--line); }
+form.inline { display: inline; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.stat .n { font-size: 24px; font-weight: 600; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--cell); font-size: 12px; margin: 1px 2px 1px 0; }
+.grid-wrap { overflow: auto; max-height: 75vh; border: 1px solid var(--line); border-radius: 8px; }
+.grid th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.grid th:first-child, .grid td:first-child { position: sticky; left: 0; background: var(--panel); z-index: 2; }
+.grid input { width: 58px; text-align: center; }
+.grid input:not(:placeholder-shown) { background: var(--cell); }
+</style>
+</head>
+<body>
+{% if user %}
+<header><div class="inner">
+  <strong>Role bot</strong>
+  <nav>
+    {% set here = request.url.path %}
+    {% for path, label in [("/", "Overview"), ("/grid", "Access grid"), ("/roles", "Roles"), ("/users", "Users"), ("/rooms", "Rooms"), ("/tree", "Spaces"), ("/bans", "Bans"), ("/templates", "Templates"), ("/admins", "Admins"), ("/settings", "Settings"), ("/audit", "Audit log")] %}
+      <a href="{{ path }}" class="{{ 'active' if (here == path or (path != '/' and here.startswith(path))) }}">{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <div class="who"><span>{{ user }}</span>
+    <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Log out</button></form>
+  </div>
+</div></header>
+{% endif %}
+<main>
+{% if msg %}<div class="flash ok" role="status">{{ msg }}</div>{% endif %}
+{% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ info.user_id }}{% endblock %}
+{% block content %}
+<p><a href="/users">← Users</a></p>
+<h1>{{ info.user_id }}{% if info.user and info.user.display_name %} <span class="muted">({{ info.user.display_name }})</span>{% endif %}</h1>
+{% if not info.user %}<p class="muted">Not registered yet. Giving a role registers the user and invites them to the root space.</p>{% endif %}
+{% if info.removal_at %}<p class="warn">Left the root space. Their roles are deleted in {{ info.removal_at|left }} unless they come back.</p>{% endif %}
+{% if info.ban %}<p class="warn">Banned {% if info.ban.expires_at %}for another {{ info.ban.expires_at|left }}{% else %}permanently{% endif %} by {{ info.ban.banned_by }}: {{ info.ban.reason or "no reason" }}. <a href="/bans">Bans</a></p>{% endif %}
+
+<h2>Roles</h2>
+<form method="post" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="row" style="margin-bottom: 12px;">
+  {% for r in all_roles %}
+    <label><input type="checkbox" name="roles" value="{{ r.role.name }}" {{ "checked" if r.role.name in info.roles }}> {{ r.role.name }}</label>
+  {% endfor %}
+  </div>
+  <button>Save roles</button>
+</form>
+
+<h2>Rooms</h2>
+<div class="panel"><table>
+  <tr><th>Room</th><th>Level from roles</th><th>Level in room</th><th>Membership</th></tr>
+  {% for r in info.rooms %}
+  <tr>
+    <td><a href="/rooms/{{ r.room_id|q }}">{{ r.room_id|label(r.room_name) }}</a></td>
+    <td>{{ r.level }}</td>
+    {% set actual = r.actual_level if r.actual_level is not none else 0 %}
+    <td class="{{ 'warn' if actual != r.level }}">{{ actual }}</td>
+    <td>{{ r.membership or "not in room" }}</td>
+  </tr>
+  {% else %}<tr><td colspan="4" class="muted">No access to any managed room.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

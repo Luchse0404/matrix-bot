@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ info.room.name or info.room.room_id }}{% endblock %}
+{% block content %}
+<p><a href="/rooms">← Rooms</a></p>
+<h1>{{ info.room.name or info.room.room_id }}</h1>
+<p class="muted mono">{{ info.room.room_id }}</p>
+<div class="panel row">
+  <span>{{ "Managed" if info.room.managed else "Not managed" }}
+  {{ "root space" if info.is_root else ("space" if info.room.is_space else "room") }},
+  {{ info.members if info.members is not none else "?" }} members</span>
+  <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="{{ 'unmanage' if info.room.managed else 'manage' }}">
+    <button class="{{ 'danger' if info.room.managed else '' }}">{{ "Stop managing" if info.room.managed else "Manage this room" }}</button>
+  </form>
+  <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="sync"><button class="secondary">Check now</button></form>
+</div>
+{% if info.problems %}<div class="flash err">Problems:{% for p in info.problems %}
+- {{ p }}{% endfor %}</div>{% endif %}
+
+<h2>Roles with access</h2>
+<div class="panel"><table>
+  <tr><th>Role</th><th>Power level</th><th></th></tr>
+  {% for name, level in info.grants %}
+  <tr><td><a href="/roles/{{ name|q }}">{{ name }}</a></td><td>
+    <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="grant"><input type="hidden" name="role" value="{{ name }}">
+      <input type="number" name="level" value="{{ level }}" min="0" max="{{ max_level }}" style="width: 80px"><button class="secondary">Save</button></form>
+  </td><td style="text-align: right">
+    <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="role" value="{{ name }}"><button class="danger">Remove</button></form>
+  </td></tr>
+  {% else %}<tr><td colspan="3" class="muted">No role has access yet.</td></tr>{% endfor %}
+</table>
+<form method="post" class="row" style="margin-top: 12px;">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="grant">
+  <select name="role">{% for r in all_roles %}<option>{{ r.role.name }}</option>{% endfor %}</select>
+  <input type="number" name="level" value="0" min="0" max="{{ max_level }}" style="width: 80px">
+  <button>Give access</button>
+</form></div>
+
+<h2>Template</h2>
+<form method="post" class="panel row">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="template">
+  <select name="template">
+    <option value="none">No template (keep the room's own settings)</option>
+    {% for t in templates %}<option value="{{ t.name }}" {{ "selected" if t.name == info.template }}>{{ t.name }}</option>{% endfor %}
+  </select>
+  <button class="secondary">Save</button>
+</form>
+{% endblock %}

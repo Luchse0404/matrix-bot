@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Templates{% endblock %}
+{% block content %}
+<h1>Templates</h1>
+<p class="muted">A template sets a room's permission thresholds (who may send messages, kick, ban, change the name, …).
+Individual user levels always come from roles. Assign templates on a room's page.</p>
+<p><a href="/templates/new"><button type="button">New template</button></a></p>
+<div class="panel"><table>
+  <tr><th>Template</th><th>Settings</th></tr>
+  {% for t in templates %}
+  <tr><td><a href="/templates/{{ t.id }}">{{ t.name }}</a></td><td class="mono muted">{{ t.power_levels|tojson }}</td></tr>
+  {% else %}<tr><td colspan="2" class="muted">No templates yet.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

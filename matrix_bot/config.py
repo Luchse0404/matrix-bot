@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     full_sweep_minutes: int = 15
     grace_days: int = 7
     max_power_level: int = 89
+    # Room version for rooms the bot creates. In version 12+ the creator (the bot) has
+    # unlimited power, which breaks "owners 100 > bot 90", so the default is 11.
+    new_room_version: str = "11"
 
     log_level: str = "INFO"
 

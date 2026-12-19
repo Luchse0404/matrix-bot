@@ -4,65 +4,21 @@ Usage: check_commands.py
 Everything goes through chat messages; the database is never touched directly.
 """
 
-import sys
 import time
 
-from e2e_common import ALICE, BOT, EVE, TestUser, wait
+from e2e_common import ALICE, EVE, TestUser, expect, wait
+from e2e_common import create as _create
+from e2e_common import membership as _membership
 
 owner, alice, eve = (TestUser(n) for n in ("owner", "alice", "eve"))
-BOT_POWER = {"users": {BOT: 90}, "events": {"m.room.power_levels": 90}}
-txn = [0]
 
 
 def create(name: str, preset: str = "private_chat", space: bool = False) -> str:
-    body = {
-        "preset": preset,
-        "name": name,
-        "invite": [BOT],
-        "power_level_content_override": BOT_POWER,
-    }
-    if space:
-        body["creation_content"] = {"type": "m.space"}
-    room = owner.call("POST", "/createRoom", json=body)["room_id"]
-    wait(f"bot joined {name}", lambda: membership(room, BOT) == "join")
-    return room
+    return _create(owner, name, preset, space)
 
 
 def membership(room: str, who: str) -> str | None:
-    try:
-        content = owner.call("GET", f"/rooms/{room}/state/m.room.member/{who}")
-    except RuntimeError:
-        return None
-    return content.get("membership")
-
-
-def say(user: TestUser, room: str, text: str, timeout: float = 20) -> str:
-    """Send a command and return the bot's reply to it."""
-    txn[0] += 1
-    event_id = user.call(
-        "PUT",
-        f"/rooms/{room}/send/m.room.message/e2e{time.time_ns()}{txn[0]}",
-        json={"msgtype": "m.text", "body": text},
-    )["event_id"]
-    end = time.time() + timeout
-    while time.time() < end:
-        events = user.call("GET", f"/rooms/{room}/messages", params={"dir": "b", "limit": 20})
-        for e in events["chunk"]:
-            reply_to = (e["content"].get("m.relates_to") or {}).get("m.in_reply_to", {})
-            if e["sender"] == BOT and reply_to.get("event_id") == event_id:
-                return e["content"]["body"]
-        time.sleep(0.5)
-    return ""
-
-
-def expect(user: TestUser, room: str, text: str, *needles: str) -> str:
-    reply = say(user, room, text)
-    missing = [n for n in needles if n not in reply]
-    if missing:
-        print(f"  FAIL {text!r}: missing {missing} in reply:\n{reply}")
-        sys.exit(1)
-    print(f"  ok   {text}")
-    return reply
+    return _membership(owner, room, who)
 
 
 print("1. Rooms: command room, help room, root space, a room for members")

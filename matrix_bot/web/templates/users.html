@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Users</h1>
+<form method="get" class="row" style="margin-bottom: 16px;">
+  <input type="text" name="q" value="{{ query }}" placeholder="search by ID or name" style="flex: 1">
+  <button class="secondary">Search</button>
+  <span class="muted">or open a user directly:</span>
+  <input type="text" id="open" placeholder="@user:example.org">
+  <button class="secondary" type="button" onclick="location.href='/users/'+encodeURIComponent(document.getElementById('open').value.trim())">Open</button>
+</form>
+<div class="panel"><table>
+  <tr><th>User</th><th>Name</th><th>Roles</th><th>Status</th></tr>
+  {% for u, roles in users %}
+  <tr>
+    <td><a href="/users/{{ u.user_id|q }}">{{ u.user_id }}</a></td>
+    <td>{{ u.display_name or "" }}</td>
+    <td>{% for r in roles %}<span class="tag">{{ r }}</span>{% endfor %}</td>
+    <td>{% if u.left_root_at %}<span class="warn">left {{ u.left_root_at|ago }}</span>{% endif %}</td>
+  </tr>
+  {% else %}<tr><td colspan="4" class="muted">No users{% if query %} match "{{ query }}"{% endif %}.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

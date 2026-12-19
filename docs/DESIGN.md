@@ -66,11 +66,13 @@ room_roles       room_id FK, role_id FK, power_level 0..89   PK(room_id, role_id
 observed_levels  room_id FK, user_id, power_level, seen_at   PK(room_id, user_id)
                  -- every PL actually present in each room, including 90/100,
                  -- refreshed from sync; used for display only
-hierarchy        parent_id FK(rooms), child_id FK(rooms), order  -- root-space tree
+hierarchy        child_id PK FK(rooms), parent_id FK(rooms) NULL, position
+                 -- root-space tree; NULL parent = explicitly taken out
 controllers      user_id PK                                  -- who may command the bot
 settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
 bans             user_id PK, reason, banned_by, created_at, expires_at NULL
                  -- applied to every managed room; NULL expires_at = permanent
+direct_rooms     user_id PK, room_id UNIQUE, created_at     -- bot's DMs (login links)
 web_sessions     token_hash PK, user_id, created_at, expires_at
 audit_log        id, ts, actor, action, details JSON
 ```
@@ -164,9 +166,28 @@ On startup it does a full sync, then reads the state of every managed room
 directly, because homeservers may serve a cached initial sync for a short while
 after a restart.
 
-Room hierarchy: the reconciler also keeps the `m.space.child` /
-`m.space.parent` events of the management space (flat) and the root space (tree)
-in line with the database.
+Room hierarchy: after each batch the reconciler also keeps the space links in
+line with the `hierarchy` table (`matrix_bot/reconcile/hierarchy.py`):
+- In every space of the tree (the root space plus every subspace reachable from
+  it), `m.space.child` events match the rows, with `order` set from the
+  position (zero-padded, so it sorts as text).
+- Managed child rooms get an `m.space.parent` (canonical) for their parent.
+  Links to other spaces of the tree are removed when a room moves.
+- The management space gets every managed room and every tree space as a flat
+  child list. It is **add-only**: the bot never removes anything there.
+
+Safety rules, so a fresh setup can't wipe an existing structure:
+- Rooms the bot doesn't know are never removed from a space.
+- A known room without a row that appears as a child of a tree space is
+  **imported**: a row is created for it instead of removing it. This happens
+  automatically when the root space is set up, and later when admins add rooms
+  in their client.
+- Only rows decide removals: a room with a row under another parent, or a row
+  with no parent (`!space remove`), is removed from the other tree spaces and
+  isn't imported again.
+
+Batches handle the root space first, because that's where people join and where
+bans matter most.
 
 ## 8. Interfaces
 
@@ -185,7 +206,7 @@ spaces). Role names are case-insensitive; users are full Matrix IDs.
 
 ### Setup (admins, any room)
 ```
-!setup command | help | root   # run inside the room in question
+!setup command | help | root | management   # run inside the room in question
 ```
 
 ### Command room (admins only; others are ignored silently)
@@ -198,8 +219,13 @@ spaces). Role names are case-insensitive; users are full Matrix IDs.
 !room grant <room…> <role> [level]                 !room revoke <room…> <role>
 !room template <room> <template|none>              !templates
 !ban <@user> [duration] [reason]  !unban <@user>    !bans          !admins
+!room create <name> [space]       !space create <name> [space]
+!space tree                       !space add <space> <room…>     !space remove <room…>
+!space order <room> <position>
 ```
 Admins are added and removed in the web UI only; `!admins` just lists them.
+`BOT_INITIAL_CONTROLLERS` only seeds the first admins while there are none, so a
+removed admin doesn't come back on the next restart.
 
 ### Help room (everyone)
 ```
@@ -207,19 +233,29 @@ Admins are added and removed in the web UI only; `!admins` just lists them.
 ```
 
 ### Web UI
-- FastAPI with server-rendered templates (Jinja2 + htmx), so there's no
-  JavaScript build step.
+- FastAPI with server-rendered Jinja2 pages and plain HTML forms. No JavaScript
+  build step and no external resources (CDNs, fonts), so it works offline.
 - Runs **locally** by default (`http://localhost:8080`). It can be published
   behind a reverse proxy (nginx); `WEB_BASE_URL` sets the public address used in
   login links, and cookies are only marked `Secure` when that address is HTTPS.
-- **Login**: the user enters their Matrix ID, and the bot sends a **one-time
-  login link** by DM. This works with any homeserver. Only controllers can log
-  in.
-- After login, an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie keeps you
-  signed in for **30 days**. Sessions are stored server-side (hashed) and
-  revoked as soon as a user is removed from `controllers`.
-- Pages: roles, users ↔ roles, rooms ↔ roles/PL matrix, templates,
-  root-space tree editor, controllers, settings, audit log.
+- **Login:** the admin enters their Matrix ID, and the bot sends a **one-time
+  link** (valid 15 minutes) by DM. Every request gets the same answer, so the page
+  doesn't reveal who is an admin, and links are sent at most once a minute per
+  user. Opening the link shows a confirmation page; only its **Log in** button
+  uses the link. Homeservers and clients fetch links for URL previews, so a link
+  that logged in on GET would be used up before the admin clicks it.
+- After login, an `HttpOnly`, `SameSite=Lax` session cookie (plus `Secure`
+  behind HTTPS) keeps the admin signed in for **30 days**, not extended by use.
+  Sessions are stored server-side (hashed) and end as soon as the user is
+  removed as admin.
+- Every form carries a CSRF token derived from the session.
+- DM rooms are kept in `direct_rooms` and never registered as community rooms.
+- Pages: overview (status and problems), **access grid** (managed rooms × roles,
+  edit many power levels at once), roles, users (role checkboxes), rooms,
+  bans, templates (JSON editor with validation), admins, settings (root /
+  command / help room / management space), **spaces** (the tree: move rooms
+  between spaces, order them, take them out, create rooms and subspaces) and
+  the audit log.
 
 ## 9. Adding rooms
 
@@ -228,8 +264,15 @@ Admins are added and removed in the web UI only; `!admins` just lists them.
   adds it to the management space.
 - Subspaces are treated exactly like rooms: same role access, re-invites,
   templates and kicks.
-- **Create**: the web UI or chat can create new rooms and subspaces. The bot
-  creates them with owners at PL 100 and itself at PL 90.
+- **Create**: the web UI or chat can create new rooms and subspaces, optionally
+  inside a space. They are invite-only, managed straight away, and every admin
+  is invited.
+  - By default they use **room version 11**, with the admins at PL 100 and the
+    bot at 90, and "change permissions" set to 90.
+  - Room version 12 makes the creator (here the bot) all-powerful, which would
+    break "owners above the bot". If `NEW_ROOM_VERSION` is set to 12 or later,
+    the admins are added as additional creators instead, so they keep full
+    control, but nobody can outrank the bot in those rooms.
 
 ## 10. Bot account and language
 
@@ -266,7 +309,7 @@ docker-compose.yml
 .github/workflows/docker.yml
 ```
 
-## 12. Build phases
+## 12. Build phases (all built)
 
 1. Project skeleton, config, database models and migrations, Docker
    multi-arch build and CI.

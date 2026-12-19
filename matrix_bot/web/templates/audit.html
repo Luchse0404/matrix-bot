@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Audit log{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+<form method="get" class="row" style="margin-bottom: 16px;">
+  <input type="text" name="action" value="{{ action }}" placeholder="action, e.g. role or ban">
+  <input type="text" name="actor" value="{{ actor }}" placeholder="actor, e.g. @you:example.org or system">
+  <button class="secondary">Filter</button>
+</form>
+<div class="panel"><table>
+  <tr><th>When</th><th>Who</th><th>Action</th><th>Details</th></tr>
+  {% for e in entries %}
+  <tr><td title="{{ e.ts }}" style="white-space: nowrap">{{ e.ts|ago }}</td><td>{{ e.actor }}</td><td>{{ e.action }}</td><td class="mono muted">{{ e.details|tojson }}</td></tr>
+  {% else %}<tr><td colspan="4" class="muted">Nothing logged{% if action or actor %} for this filter{% endif %}.</td></tr>{% endfor %}
+</table></div>
+<p class="muted">Latest 200 entries.</p>
+{% endblock %}

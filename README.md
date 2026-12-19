@@ -7,10 +7,9 @@ API.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
-> **Status:** phase 4 of 6. The bot keeps managed rooms in line with the
-> database, runs the user lifecycle (default role, leaving and returning, 7-day
-> cleanup, timed bans) and is controlled with chat commands. The web UI comes in
-> phase 5.
+> **Status:** all six phases are built: role-based power levels and access, the
+> user lifecycle, timed bans, chat commands, the web UI and space hierarchy
+> management. Next step: testing on a live homeserver.
 
 ## Running with Docker
 
@@ -55,7 +54,56 @@ has unlimited power and isn't listed in the power levels. The bot handles this.
    !room manage General
    !give @alice:example.org members
    ```
-5. `!help` lists every command; `!status` shows rooms with problems.
+5. Optionally create a space for admins only, invite the bot and send
+   `!setup management` there: every managed room is added to it.
+6. `!space tree` shows the root space's structure (rooms already in it were
+   imported at `!setup root`); `!room create "Book club" Community` creates a
+   managed room inside a space.
+7. `!help` lists every command; `!status` shows rooms with problems.
+
+### Rate limits
+
+Homeservers limit how fast an account may send events. With Synapse's defaults
+the bot manages about one action every five seconds after a short burst, so a
+ban across 50 rooms takes a few minutes. The bot always waits as long as the
+server asks. If you run the homeserver yourself, you can lift the limit for the
+bot account, for example with Synapse's admin API:
+
+```sh
+curl -X POST -H "Authorization: Bearer <admin token>" \
+  https://matrix.example.org/_synapse/admin/v1/users/@rolebot:example.org/override_ratelimit \
+  -d '{"messages_per_second": 0, "burst_count": 0}'
+```
+
+### Web UI
+
+Open `http://127.0.0.1:8080` on the machine running the bot and enter your
+Matrix ID. If you're an admin, the bot sends you a login link by DM (accept its
+invite first). The link works once and expires after 15 minutes; after logging
+in you stay signed in for 30 days.
+
+The **access grid** shows every managed room against every role, so you can set
+many power levels at once. Admins are added and removed under **Admins**.
+
+To use it from elsewhere, put nginx in front and set `WEB_BASE_URL`:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name bot.example.org;
+    # ssl_certificate ...;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+```sh
+WEB_BASE_URL=https://bot.example.org   # in .env; cookies become Secure
+```
 
 ## Development
 

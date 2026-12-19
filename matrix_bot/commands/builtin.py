@@ -28,6 +28,7 @@ GROUPS = {
     "take": "Users",
     "user": "Users",
     "room": "Rooms",
+    "space": "Spaces",
     "ban": "Bans",
     "unban": "Bans",
     "bans": "Bans",
@@ -55,14 +56,15 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
 
     @cmd(
         "setup",
-        "Use this room as the command room, help room or root space",
-        Arg("command|help|root"),
+        "Use this room as the command room, help room, root space or management space",
+        Arg("command|help|root|management"),
         where=ANY,
         details="Run it inside the room in question. Works in any room, so the first "
         "command room can be set up.",
     )
     async def setup(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
-        return _reply(await s.setup_room(a["command|help|root"].lower(), ctx.room_id, ctx.sender))
+        kind = a["command|help|root|management"].lower()
+        return _reply(await s.setup_room(kind, ctx.room_id, ctx.sender))
 
     # ------------------------------------------------------------------ help
 
@@ -108,6 +110,7 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
             f"Root space: {st.root or 'not set (use !setup root)'}",
             f"Command room: {st.command_room or 'not set'}",
             f"Help room: {st.help_room or 'not set (use !setup help)'}",
+            f"Management space: {st.management or 'not set (use !setup management)'}",
             f"Rooms: {st.managed} managed, {st.unmanaged} not managed",
             f"Waiting for update: {st.pending}",
         ]
@@ -300,6 +303,82 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
         if not rows:
             return "No templates yet. They're created in the web UI."
         return "Templates:\n" + "\n".join(f"- {t.name}" for t in rows)
+
+    # ------------------------------------------------------------------ spaces
+
+    async def create(ctx: Context, a, is_space: bool) -> str:  # type: ignore[no-untyped-def]
+        return _reply(await s.create_room(a["name"], a["space"], is_space, ctx.sender))
+
+    @cmd(
+        "room create",
+        "Create a managed room, optionally inside a space",
+        Arg("name"),
+        Arg("space", optional=True, rest=True),
+        details='Put names with spaces in quotes: !room create "Book club" Community. '
+        "Admins are invited and get level 100, the bot gets 90.",
+    )
+    async def room_create(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
+        return await create(ctx, a, False)
+
+    @cmd(
+        "space create",
+        "Create a managed subspace, optionally inside a space",
+        Arg("name"),
+        Arg("space", optional=True, rest=True),
+    )
+    async def space_create(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
+        return await create(ctx, a, True)
+
+    @cmd("space tree", "Show the root space's tree")
+    async def space_tree(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
+        view = await s.tree()
+        if not view.root:
+            return "No root space yet. Send !setup root inside it."
+        lines = [s.room_label(view.root)]
+        for node in view.nodes:
+            marker = "▸ " if node.is_space else "- "
+            note = "" if node.managed else " (not managed)"
+            lines.append(
+                f"{'  ' * node.depth}{marker}{node.name or node.room_id}{note}  [{node.position}]"
+            )
+        if view.outside:
+            lines.append(
+                "Not in the tree: " + ", ".join(r.name or r.room_id for r in view.outside[:15])
+            )
+        if view.detached:
+            lines.append("Taken out: " + ", ".join(r.name or r.room_id for r in view.detached[:15]))
+        return "\n".join(lines)
+
+    @cmd(
+        "space add",
+        "Put rooms (or subspaces) inside a space",
+        Arg("space"),
+        Arg("room", many=True),
+        details="Moves them if they were somewhere else in the tree.",
+    )
+    async def space_add(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
+        return _reply(await s.space_add(a["space"], a["room"], ctx.sender))
+
+    @cmd(
+        "space remove",
+        "Take rooms out of the tree",
+        Arg("room", many=True),
+        details="The bot removes them from every space of the tree and won't add them "
+        "back until you use !space add.",
+    )
+    async def space_remove(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
+        return _reply(await s.space_remove(a["room"], ctx.sender))
+
+    @cmd(
+        "space order",
+        "Set a room's position inside its space (lower comes first)",
+        Arg("room"),
+        Arg("position"),
+    )
+    async def space_order(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
+        if not a["position"].isdigit():
+            raise UsageError("the position is a number")
+        return _reply(await s.space_order(a["room"], int(a["position"]), ctx.sender))
 
     # ------------------------------------------------------------------ bans
 

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Rooms{% endblock %}
+{% block content %}
+<h1>Rooms</h1>
+<p class="muted">The bot knows every room it has joined. Invite it from an admin account to add a room, then manage it here.</p>
+{% for title, rooms in [("Managed", managed), ("Not managed", unmanaged)] %}
+<h2>{{ title }} ({{ rooms|length }})</h2>
+<div class="panel"><table>
+  <tr><th>Room</th><th>Type</th><th>Roles with access</th></tr>
+  {% for r in rooms %}
+  <tr>
+    <td><a href="/rooms/{{ r.room_id|q }}">{{ r.name or r.room_id }}</a><br><span class="muted mono">{{ r.room_id }}</span></td>
+    <td>{{ "space" if r.is_space else "room" }}</td>
+    <td>{% for g in r.role_grants %}<span class="tag">{{ g.role.name }} · {{ g.power_level }}</span>{% endfor %}</td>
+  </tr>
+  {% else %}<tr><td colspan="3" class="muted">None.</td></tr>{% endfor %}
+</table></div>
+{% endfor %}
+{% endblock %}

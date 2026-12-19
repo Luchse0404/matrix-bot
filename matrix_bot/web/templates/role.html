@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ info.role.name }}{% endblock %}
+{% block content %}
+<p><a href="/roles">← Roles</a></p>
+<h1>{{ info.role.name }}{% if info.role.is_default %} <span class="tag">default role</span>{% endif %}</h1>
+<form method="post" class="panel row">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="describe">
+  <input type="text" name="description" value="{{ info.role.description }}" placeholder="description" style="flex: 1">
+  <button class="secondary">Save description</button>
+</form>
+
+<h2>Rooms ({{ info.grants|length }})</h2>
+<div class="panel"><table>
+  <tr><th>Room</th><th>Power level</th></tr>
+  {% for g in info.grants %}
+    <tr><td><a href="/rooms/{{ g.room_id|q }}">{{ g.room_id|label(g.room_name) }}</a></td><td>{{ g.level }}</td></tr>
+  {% else %}<tr><td colspan="2" class="muted">No rooms. Grant rooms on a room's page or in the access grid.</td></tr>{% endfor %}
+</table></div>
+
+<h2>Members ({{ info.members|length }})</h2>
+<div class="panel">
+  <form method="post" class="row" style="margin-bottom: 10px;">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="add_member">
+    <input type="text" name="user_id" placeholder="@user:example.org" required>
+    <button>Add member</button>
+  </form>
+  <table>
+    {% for m in info.members %}
+    <tr><td><a href="/users/{{ m|q }}">{{ m }}</a></td><td style="text-align: right">
+      <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="remove_member"><input type="hidden" name="user_id" value="{{ m }}"><button class="danger">Remove</button></form>
+    </td></tr>
+    {% else %}<tr><td class="muted">No members.</td></tr>{% endfor %}
+  </table>
+</div>
+
+<h2>Settings</h2>
+<div class="panel">
+  <form method="post" class="row" style="margin-bottom: 12px;">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="rename">
+    <input type="text" name="new_name" value="{{ info.role.name }}" required>
+    <button class="secondary">Rename</button>
+  </form>
+  {% if not info.role.is_default %}
+  <form method="post" style="margin-bottom: 12px;">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="default">
+    <button class="secondary">Make this the default role for new users</button>
+  </form>
+  <form method="post" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="delete">
+    <input type="text" name="confirm" placeholder="type {{ info.role.name }} to confirm" required>
+    <button class="danger">Delete role</button>
+  </form>
+  {% else %}<p class="muted">The default role can't be deleted. Make another role the default first.</p>{% endif %}
+</div>
+{% endblock %}
