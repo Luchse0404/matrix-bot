@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from matrix_bot import __version__
 from matrix_bot.bootstrap import seed_controllers
+from matrix_bot.cleanup import MessageCleanup
 from matrix_bot.commands.builtin import build_registry
 from matrix_bot.commands.dispatcher import Dispatcher
 from matrix_bot.commands.framework import BangSyntax
@@ -84,12 +85,16 @@ async def run(settings: Settings) -> None:
             on_root_set=lifecycle.sync_root,
         )
         syntax = BangSyntax()
-        dispatcher = Dispatcher(build_registry(services, syntax), syntax, services, client)
+        dms = DirectMessages(client, db, cache)
+        cleanup = MessageCleanup(db, client, services)
+        dispatcher = Dispatcher(
+            build_registry(services, syntax), syntax, services, client, dms, cleanup
+        )
         sync.add_listener(dispatcher.on_event)
 
         auth = Auth(
             db,
-            DirectMessages(client, db, cache),
+            dms,
             base_url=settings.web_base_url,
             session_days=settings.session_days,
             link_minutes=settings.login_link_minutes,
@@ -117,6 +122,7 @@ async def run(settings: Settings) -> None:
             tg.create_task(reconciler.run())
             tg.create_task(lifecycle.run())
             tg.create_task(_every(3600, auth.cleanup))
+            tg.create_task(_every(30, cleanup.run_once))
     finally:
         await client.close()
         await db.close()

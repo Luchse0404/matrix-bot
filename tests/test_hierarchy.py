@@ -5,11 +5,13 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
+from matrix_bot.cleanup import MessageCleanup
 from matrix_bot.commands.builtin import build_registry
 from matrix_bot.commands.dispatcher import Dispatcher
 from matrix_bot.commands.framework import BangSyntax
 from matrix_bot.db.models import Controller, Hierarchy, Room, Setting
 from matrix_bot.lifecycle import ensure_default_role
+from matrix_bot.matrix.dm import DirectMessages
 from matrix_bot.matrix.state import RoomState, StateCache
 from matrix_bot.reconcile.hierarchy import Tree, find_imports, order_key, plan_tree
 from matrix_bot.reconcile.reconciler import Reconciler
@@ -307,7 +309,15 @@ async def test_chat_commands(env):
     services, rec, hs, created, db = env
     await rec.reconcile_tree()
     syntax = BangSyntax()
-    dispatcher = Dispatcher(build_registry(services, syntax), syntax, services, make_client(hs))
+    client = make_client(hs)
+    dispatcher = Dispatcher(
+        build_registry(services, syntax),
+        syntax,
+        services,
+        client,
+        DirectMessages(client, db, services.cache),
+        MessageCleanup(db, client, services),
+    )
     async with db.session() as s:
         s.add(Setting(key="command_room_id", value=C))
 

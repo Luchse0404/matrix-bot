@@ -5,11 +5,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
+from matrix_bot.cleanup import MessageCleanup
 from matrix_bot.commands.builtin import build_registry
 from matrix_bot.commands.dispatcher import Dispatcher
 from matrix_bot.commands.framework import Arg, BangSyntax, Command, UsageError
 from matrix_bot.db.models import AuditLog, Ban, Controller, Role, Room, RoomRole, User, UserRole
 from matrix_bot.lifecycle import ensure_default_role
+from matrix_bot.matrix.dm import DirectMessages
 from matrix_bot.matrix.state import RoomState, StateCache
 from matrix_bot.services import ServiceError, Services, parse_duration
 from tests.fakes import BOT, OWNER, FakeHomeserver, make_client, member, power_levels
@@ -134,8 +136,16 @@ class Chat:
             clock=clock,
         )
         syntax = BangSyntax()
+        self.dms = DirectMessages(client, db, self.cache)
+        self.cleanup = MessageCleanup(db, client, self.services, clock=clock)
         self.dispatcher = Dispatcher(
-            build_registry(self.services, syntax), syntax, self.services, client
+            build_registry(self.services, syntax),
+            syntax,
+            self.services,
+            client,
+            self.dms,
+            self.cleanup,
+            monotonic=lambda: clock().timestamp(),
         )
 
     async def say(self, room_id, sender, text):

@@ -113,3 +113,37 @@ def expect(user: TestUser, room: str, text: str, *needles: str) -> str:
         sys.exit(1)
     print(f"  ok   {text}")
     return reply
+
+
+def ask_in_help_room(user: TestUser, room: str, text: str, *needles: str) -> str:
+    """Send a help room command and return the bot's private reply (joins its room)."""
+    since = user.call("GET", "/sync", params={"timeout": 0})["next_batch"]
+    started = time.time() * 1000  # Synapse may answer with a cached, older position
+    txn[0] += 1
+    path = f"/rooms/{room}/send/m.room.message/e2e{time.time_ns()}{txn[0]}"
+    user.call("PUT", path, json={"msgtype": "m.text", "body": text})
+    end = time.time() + 40
+    while time.time() < end:
+        data = user.call("GET", "/sync", params={"timeout": 2000, "since": since})
+        since = data["next_batch"]
+        rooms = data.get("rooms", {})
+        for room_id, invite in rooms.get("invite", {}).items():
+            events = invite["invite_state"]["events"]
+            if any(e["sender"] == BOT and e["content"].get("is_direct") for e in events):
+                user.call("POST", f"/join/{room_id}", json={})
+        for room_id, joined in rooms.get("join", {}).items():
+            for e in joined["timeline"]["events"]:
+                body = e["content"].get("body", "")
+                if e["sender"] != BOT or e["type"] != "m.room.message" or room_id == room:
+                    continue
+                if e["origin_server_ts"] < started:
+                    continue
+                missing = [n for n in needles if n not in body]
+                print(f"  {'FAIL' if missing else 'ok  '} {text} (private reply) {missing or ''}")
+                if missing:
+                    print(body)
+                    sys.exit(1)
+                user.last_dm = room_id
+                return body
+    print(f"  FAIL {text}: no private reply")
+    sys.exit(1)

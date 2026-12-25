@@ -355,3 +355,19 @@ async def test_tree_page(web):
         data={"csrf": token, "action": "create", "name": "New", "kind": "room", "parent_id": ""},
     )
     assert "error" in httpx.URL(r.headers["location"]).params  # no creator in this test
+
+
+async def test_help_room_delete_setting(web):
+    client, inbox, clock, marker, db = web
+    await login(client, inbox)
+    page = (await client.get("/settings")).text
+    assert "Delete commands after" in page and 'value="1h"' in page
+    token = await csrf(client, "/settings")
+    data = {"csrf": token, "kind": "help_delete_after"}
+    r = await client.post("/settings", data={**data, "value": "30m"})
+    assert "after 30m" in httpx.URL(r.headers["location"]).params["msg"]
+    assert 'value="30m"' in (await client.get("/settings")).text
+    r = await client.post("/settings", data={**data, "value": "0"})
+    assert "no longer deleted" in httpx.URL(r.headers["location"]).params["msg"]
+    r = await client.post("/settings", data={**data, "value": "abc"})
+    assert "not a duration" in httpx.URL(r.headers["location"]).params["error"]

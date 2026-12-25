@@ -11,6 +11,18 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 > user lifecycle, timed bans, chat commands, the web UI and space hierarchy
 > management. A first round of testing on a live homeserver is done.
 
+## Disclaimer
+
+- **Made with AI:** the code, tests and documentation in this repository were
+  largely written by an AI assistant (Claude Code), directed and tried out by a
+  human. They have not had a full manual code review or a security audit.
+- **No guaranteed maintenance:** this is a hobby project. There is no promise of
+  updates, bug or security fixes, support, or answers to issues and pull requests.
+- **Use at your own risk:** the bot can kick and ban people and change
+  permissions in every room it manages. Try it in a separate test space first
+  and back up the `data` folder. The software comes without any warranty, see
+  the [license](LICENSE).
+
 ## Running with Docker
 
 Images are published for `linux/amd64` and `linux/arm64`:
@@ -58,7 +70,10 @@ has unlimited power and isn't listed in the power levels. The bot handles this.
    in the web UI under **Settings → Root space**. (`!setup root` does the same,
    but many clients can't send messages in a space.) Levels below 90 that were
    set by hand in that space are reset, because levels come from roles.
-3. Optionally create a public help room and send `!setup help` there.
+3. Optionally create a public help room and send `!setup help` there. The bot
+   answers by direct message in a room where users can't write, marks the command
+   with ✅ and deletes it after an hour (adjustable under **Settings**). To
+   delete commands, it needs at least the level for deleting messages (50).
 
    The command and help rooms must be **unencrypted**, because the bot can't read
    encrypted messages. Encryption can't be turned off again later, and some

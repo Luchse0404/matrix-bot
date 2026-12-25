@@ -283,6 +283,24 @@ class MatrixClient:
         )
         return str(data.get("event_id", ""))
 
+    async def react(self, room_id: str, event_id: str, emoji: str) -> str:
+        relation = {"rel_type": "m.annotation", "event_id": event_id, "key": emoji}
+        data = await self.request(
+            "PUT",
+            f"/rooms/{_q(room_id)}/send/m.reaction/{self._txn_id()}",
+            json={"m.relates_to": relation},
+            write=True,
+        )
+        return str(data.get("event_id", ""))
+
+    async def redact(self, room_id: str, event_id: str) -> None:
+        await self.request(
+            "PUT",
+            f"/rooms/{_q(room_id)}/redact/{_q(event_id)}/{self._txn_id()}",
+            json={},
+            write=True,
+        )
+
     async def create_room(self, body: JSON) -> str:
         data = await self.request("POST", "/createRoom", json=body, write=True)
         return str(data["room_id"])

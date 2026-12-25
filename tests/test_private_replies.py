@@ -1,0 +1,235 @@
+"""Help room: private replies, check mark, delayed deletion, flood protection, logging."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from matrix_bot.db.models import AuditLog, DirectRoom, PendingDeletion, Setting
+from matrix_bot.matrix.state import RoomState
+from matrix_bot.services import ServiceError
+from tests.fakes import BOT, member
+from tests.test_commands import ADMIN, ALICE, CMD, GENERAL, HELP, T0, chat  # noqa: F401
+
+DM = "!dm1:example.org"
+
+
+def dm_state(room_id=DM, *events, user_level=None, events_default=100):
+    state = RoomState(room_id)
+    users = {BOT: 100} | ({ALICE: user_level} if user_level is not None else {})
+    state.apply(
+        {
+            "type": "m.room.power_levels",
+            "state_key": "",
+            "sender": BOT,
+            "content": {"users": users, "events_default": events_default},
+        }
+    )
+    for e in (member(BOT, "join"), member(ALICE, "invite", sender=BOT), *events):
+        state.apply(e)
+    return state
+
+
+@pytest.fixture
+def bot(chat):  # noqa: F811
+    chat.clock.now = T0
+    created = []
+
+    def create(request, body):
+        created.append(body)
+        room_id = f"!dm{len(created)}:example.org"
+        chat.cache.rooms[room_id] = dm_state(room_id)
+        return httpx.Response(200, json={"room_id": room_id})
+
+    chat.hs.on("POST", r"/createRoom", create)
+    chat.created = created
+    chat.hs.requests.clear()
+    return chat
+
+
+async def post(bot, body, *, room=HELP, sender=ALICE, event_id="$cmd"):
+    await bot.dispatcher.on_event(
+        room,
+        {
+            "type": "m.room.message",
+            "sender": sender,
+            "event_id": event_id,
+            "content": {"msgtype": "m.text", "body": body},
+        },
+        False,
+    )
+
+
+def sent_to(bot, room):
+    return [
+        b["body"]
+        for _, p, b in bot.hs.writes()
+        if p.startswith(f"/rooms/{room}/send/m.room.message")
+    ]
+
+
+def redacted(bot):
+    return [p.split("/")[4] for _, p, _ in bot.hs.writes() if "/redact/" in p]
+
+
+async def test_reply_is_private_and_command_gets_a_check_mark(bot):
+    await post(bot, "!myroles")
+    assert "not registered" in sent_to(bot, DM)[0]
+    assert sent_to(bot, HELP) == []  # nothing personal in the help room
+    reactions = [b for _, p, b in bot.hs.writes() if f"{HELP}/send/m.reaction" in p]
+    assert reactions == [
+        {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$cmd", "key": "✅"}}
+    ]
+
+
+async def test_user_cannot_write_in_the_new_room(bot):
+    await post(bot, "!help")
+    body = bot.created[0]
+    assert body["preset"] == "private_chat" and body["invite"] == [ALICE]
+    levels = body["power_level_content_override"]
+    assert levels["events_default"] == levels["state_default"] == levels["invite"] == 100
+    assert levels["users_default"] == 0 and "users" not in levels
+
+
+async def test_room_is_reused_also_after_the_user_left(bot):
+    await post(bot, "!help")
+    await post(bot, "!help")
+    bot.cache.rooms[DM].apply(member(ALICE, "leave"))
+    await post(bot, "!help")
+    assert len(bot.created) == 1 and len(sent_to(bot, DM)) == 3
+    assert ("POST", f"/rooms/{DM}/invite", {"user_id": ALICE}) in bot.hs.writes()
+
+
+async def test_old_writable_room_is_replaced(bot, db):
+    old = "!old:example.org"
+    async with db.session() as s:
+        s.add(DirectRoom(user_id=ALICE, room_id=old))
+    bot.cache.rooms[old] = dm_state(old, member(ALICE, "join"), user_level=100, events_default=0)
+    await post(bot, "!help")
+    assert len(bot.created) == 1 and sent_to(bot, old) == []
+    assert ("POST", f"/rooms/{old}/leave", {}) in bot.hs.writes()
+    async with db.session() as s:
+        assert (await s.get(DirectRoom, ALICE)).room_id == DM
+
+
+async def test_no_commands_in_direct_messages_not_even_for_admins(bot, db):
+    async with db.session() as s:
+        s.add(DirectRoom(user_id=ADMIN, room_id=DM))
+    for text in ("!help", "!setup command", "!role list"):
+        await post(bot, text, room=DM, sender=ADMIN)
+    assert bot.hs.writes() == []
+    assert await bot.services.get_setting("command_room_id") == CMD
+
+
+async def test_commands_are_deleted_after_the_configured_time(bot, db):
+    await post(bot, "!help", event_id="$a")
+    await post(bot, "hello everyone", event_id="$chat")  # ordinary messages stay
+    await post(bot, "!role list", room=CMD, sender=ADMIN, event_id="$admin")
+    bot.clock.now = T0 + timedelta(minutes=59)
+    assert await bot.cleanup.run_once() == 0
+    bot.clock.now = T0 + timedelta(minutes=61)
+    assert await bot.cleanup.run_once() == 1
+    assert redacted(bot) == ["$a"]
+    assert await bot.cleanup.run_once() == 0
+
+    await bot.services.set_help_delete_after("5 m", ADMIN)
+    await post(bot, "!help", event_id="$b")
+    bot.clock.now += timedelta(minutes=6)
+    await bot.cleanup.run_once()
+    assert redacted(bot) == ["$a", "$b"]
+
+
+async def test_zero_never_deletes(bot, db):
+    await post(bot, "!help", event_id="$a")
+    await bot.services.set_help_delete_after("0", ADMIN)
+    await post(bot, "!help", event_id="$b")
+    bot.clock.now = T0 + timedelta(days=30)
+    assert await bot.cleanup.run_once() == 0
+    await bot.services.set_help_delete_after("1h", ADMIN)
+    assert await bot.cleanup.run_once() == 0  # older messages stay
+    assert redacted(bot) == []
+
+
+@pytest.mark.parametrize("bad", ["", "soon", "30s", "-1"])
+async def test_invalid_delay_is_refused(bot, bad):
+    with pytest.raises(ServiceError):
+        await bot.services.set_help_delete_after(bad, ADMIN)
+    assert await bot.services.help_delete_after() == timedelta(hours=1)
+
+
+async def test_failed_deletions(bot, db):
+    await post(bot, "!help", event_id="$a")
+    bot.clock.now = T0 + timedelta(hours=2)
+    answers = [
+        httpx.Response(429, json={"errcode": "M_LIMIT_EXCEEDED", "retry_after_ms": 60_000}),
+        httpx.Response(403, json={"errcode": "M_FORBIDDEN"}),
+    ]
+    bot.hs.on("PUT", r"/redact/.+", lambda r, b: answers.pop(0))
+    await bot.cleanup.run_once()  # rate limited: kept for later
+    async with db.session() as s:
+        assert len((await s.scalars(select(PendingDeletion))).all()) == 1
+    await bot.cleanup.run_once()  # not allowed: given up, no endless retries
+    async with db.session() as s:
+        assert (await s.scalars(select(PendingDeletion))).all() == []
+
+
+async def test_flooding_is_ignored_but_admins_are_not_limited(bot):
+    for i in range(20):
+        await post(bot, "!help", event_id=f"$a{i}")
+    assert len(sent_to(bot, DM)) == 5
+    for _ in range(8):
+        await post(bot, "!bans", room=CMD, sender=ADMIN)
+    assert len(sent_to(bot, CMD)) == 8
+    bot.clock.now = T0 + timedelta(seconds=61)
+    await post(bot, "!help")
+    assert len(sent_to(bot, DM)) == 6
+
+
+async def test_undeliverable_reply_leaks_nothing(bot):
+    bot.hs.on(
+        "POST", r"/createRoom", lambda r, b: httpx.Response(403, json={"errcode": "M_FORBIDDEN"})
+    )
+    await post(bot, "!myroles")
+    assert sent_to(bot, HELP) == [
+        "I couldn't send you a direct message. Please try again in a few minutes."
+    ]
+    assert not any("m.reaction" in p for _, p, _ in bot.hs.writes())
+
+
+async def test_every_command_is_logged(bot, db):
+    await post(bot, "!help")
+    await post(bot, "!nonsense")
+    await post(bot, "!reinvite")
+    await post(bot, "!bans", room=CMD)  # alice isn't an admin
+    await post(bot, "!role delete", room=CMD, sender=ADMIN)
+    await post(bot, "!whatever", room=GENERAL)  # not a bot room: not logged
+    async with db.session() as s:
+        rows = (
+            await s.scalars(
+                select(AuditLog).where(AuditLog.action == "command").order_by(AuditLog.id)
+            )
+        ).all()
+    log = [
+        (r.actor, r.details["text"], r.details["result"].split(":")[0])
+        for r in rows
+        if not r.details["text"].startswith("setup")
+    ]
+    assert log == [
+        (ALICE, "help", "ok"),
+        (ALICE, "nonsense", "unknown command"),
+        (ALICE, "reinvite", "refused"),
+        (ALICE, "bans", "not an admin"),
+        (ADMIN, "role delete", "wrong usage"),
+    ]
+
+
+async def test_status_warns_if_the_bot_cannot_delete(bot, db):
+    bot.cache.rooms[HELP].power_levels["redact"] = 95
+    status = await bot.services.status()
+    assert any("can't delete commands" in p for ps in status.problems.values() for p in ps)
+    async with db.session() as s:
+        await s.merge(Setting(key="help_delete_after", value="0"))
+    assert not (await bot.services.status()).problems
