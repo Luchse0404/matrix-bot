@@ -69,6 +69,14 @@ These settings are required in `.env`:
 If the homeserver runs on the same machine, use its normal address: inside the
 container, `localhost` is the container itself.
 
+> **One community, one instance, one bot account.** Each instance manages exactly
+> one community (one root space) and needs its own bot account. Don't let two
+> instances use the same account: they can reject each other's invites, which
+> makes the bot leave the room, and they endlessly overwrite each other's changes
+> in rooms both manage. For another community, set up a second instance with its
+> own account, `.env`, `data` folder and port, and never manage the same room
+> with both.
+
 **Building the image yourself:** comment out `image:` and activate `build: .` in
 `docker-compose.yml`, then run `docker compose up -d --build`.
 
