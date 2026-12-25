@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -167,6 +167,7 @@ class TreeNode:
     depth: int
     position: int
     parent_id: str | None
+    siblings: int  # rooms in the same space, itself included
 
 
 @dataclass
@@ -240,6 +241,7 @@ class Services:
         grace: timedelta,
         creator: RoomCreator | None = None,
         new_room_version: str = "11",
+        on_root_set: Callable[[str], Awaitable[Any]] | None = None,
         clock=utcnow,  # type: ignore[no-untyped-def]
     ) -> None:
         self.db = db
@@ -252,6 +254,7 @@ class Services:
         self.clock = clock
         self.creator = creator
         self.new_room_version = new_room_version
+        self.on_root_set = on_root_set  # registers the members of a new root space
         self._last_reinvite: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ plumbing
@@ -295,10 +298,21 @@ class Services:
         if kind not in keys:
             raise ServiceError("Use: setup command | help | root | management")
         state = self.cache.get(room_id)
+        other = {"root": MANAGEMENT_SPACE_KEY, "management": ROOT_SPACE_KEY}.get(kind)
+        if other and await self.get_setting(other) == room_id:
+            raise ServiceError("The root space and the management space must be different.")
+        previous = await self.get_setting(keys[kind])
         async with self.db.session() as s:
             await s.merge(Setting(key=keys[kind], value=room_id))
             rooms: set[str] = set()
+            if other and (row := await s.get(Hierarchy, room_id)) is not None:
+                await s.delete(row)  # neither space has a place inside the tree
             if kind == "root":
+                if previous and previous != room_id:
+                    # As an ordinary managed space without roles, everyone would be kicked.
+                    old = await s.get(Room, previous)
+                    if old is not None:
+                        old.managed = False
                 room = await s.get(Room, room_id)
                 if room is None:
                     room = Room(room_id=room_id)
@@ -315,11 +329,15 @@ class Services:
             "root": f"This space is now the root space and is managed: {label}\n"
             "Rooms already in it (and in its subspaces) are imported into the tree.",
             "management": f"This is now the management space: {label}\n"
-            "Every managed room is added to it as a child.",
+            "Every managed room and subspace is added to it, except the root space.",
         }
         message = messages[kind]
         if kind in ("root", "management") and state is not None and not state.is_space:
             message += "\nNote: this room is not a space."
+        if kind == "root" and previous and previous != room_id:
+            message += f"\nStopped managing the previous one: {self.room_label(previous)}"
+        if kind == "root" and self.on_root_set is not None:
+            await self.on_root_set(room_id)
         return self._apply(Change(message, rooms))
 
     # ------------------------------------------------------------------ lookups
@@ -948,7 +966,8 @@ class Services:
         nodes: list[TreeNode] = []
 
         def walk(room_id: str, depth: int) -> None:
-            for child in tree.children_of(room_id):
+            children = tree.children_of(room_id)
+            for position, child in enumerate(children, start=1):
                 room = rooms.get(child)
                 nodes.append(
                     TreeNode(
@@ -957,8 +976,9 @@ class Services:
                         bool(room and room.is_space),
                         bool(room and room.managed),
                         depth,
-                        tree.position.get(child, 0),
+                        position,
                         room_id,
+                        len(children),
                     )
                 )
                 if room and room.is_space and depth < 20:
@@ -974,7 +994,9 @@ class Services:
             nodes=nodes,
             detached=[r for r in ordered if tree.parent_of.get(r.room_id, "") is None],
             outside=[
-                r for r in ordered if r.room_id not in excluded and r.room_id not in tree.parent_of
+                r
+                for r in ordered
+                if r.room_id not in excluded and tree.parent_of.get(r.room_id, "") is not None
             ],
             spaces=[r for r in ordered if r.is_space and r.room_id != tree.management],
         )
@@ -983,14 +1005,25 @@ class Services:
         space = await self.resolve_room(space_ref)
         if not space.is_space:
             raise ServiceError(f"{self.room_label(space.room_id, space.name)} is not a space.")
-        return await load_tree(self.db), space
+        tree = await load_tree(self.db)
+        if space.room_id == tree.management:
+            raise ServiceError("The management space is filled automatically.")
+        return tree, space
+
+    @staticmethod
+    async def _number(s: Any, children: list[str]) -> None:
+        """Store positions 1, 2, 3, … in the given order."""
+        for position, child in enumerate(children, start=1):
+            row = await s.get(Hierarchy, child)
+            if row is not None:
+                row.position = position
 
     async def space_add(self, space_ref: str, room_refs: list[str], actor: str) -> Change:
         tree, space = await self._tree_and_space(space_ref)
         rooms = [await self.resolve_room(ref) for ref in room_refs]
         async with self.db.session() as s:
-            siblings = [tree.position.get(c, 0) for c in tree.children_of(space.room_id)]
-            position = max(siblings, default=-1) + 1
+            order = tree.children_of(space.room_id)
+            old_parents: set[str] = set()
             lines = []
             for room in rooms:
                 if room.room_id == space.room_id or space.room_id in tree.descendants(room.room_id):
@@ -1000,56 +1033,72 @@ class Services:
                     )
                 if room.room_id == tree.root:
                     raise ServiceError("The root space can't be put inside another space.")
+                if room.room_id == tree.management:
+                    raise ServiceError("The management space can't be part of the tree.")
                 row = await s.get(Hierarchy, room.room_id)
                 if row is None:
                     row = Hierarchy(child_id=room.room_id)
                     s.add(row)
-                row.parent_id, row.position = space.room_id, position
-                position += 1
+                if row.parent_id and row.parent_id != space.room_id:
+                    old_parents.add(row.parent_id)
+                row.parent_id = space.room_id
+                if room.room_id not in order:
+                    order.append(room.room_id)
                 lines.append(
                     f"{self.room_label(room.room_id, room.name)} → "
                     f"{self.room_label(space.room_id, space.name)}"
                 )
+            moved = {r.room_id for r in rooms}
+            await self._number(s, order)
+            for parent in old_parents:  # close the gaps
+                await self._number(s, [c for c in tree.children_of(parent) if c not in moved])
             self._audit(s, actor, "tree.add", space=space.room_id, rooms=[r.room_id for r in rooms])
         message = "\n".join(lines)
         if space.room_id != tree.root and space.room_id not in tree.spaces():
             message += "\nNote: that space isn't part of the root space's tree yet."
-        return self._apply(Change(message, {space.room_id, *(r.room_id for r in rooms)}))
+        return self._apply(Change(message, {space.room_id} | old_parents | moved))
 
     async def space_remove(self, room_refs: list[str], actor: str) -> Change:
         tree = await load_tree(self.db)
         rooms = [await self.resolve_room(ref) for ref in room_refs]
+        removed = {r.room_id for r in rooms}
+        old_parents = {p for r in removed if (p := tree.parent_of.get(r))}
         async with self.db.session() as s:
             for room in rooms:
                 if room.room_id == tree.root:
                     raise ServiceError("The root space is the top of the tree.")
+                if room.room_id == tree.management:
+                    raise ServiceError("The management space is never part of the tree.")
                 row = await s.get(Hierarchy, room.room_id)
                 if row is None:
                     row = Hierarchy(child_id=room.room_id)
                     s.add(row)
                 row.parent_id = None
+            for parent in old_parents:  # close the gaps
+                await self._number(s, [c for c in tree.children_of(parent) if c not in removed])
             self._audit(s, actor, "tree.remove", rooms=[r.room_id for r in rooms])
         names = ", ".join(self.room_label(r.room_id, r.name) for r in rooms)
-        old_parents = {p for r in rooms if (p := tree.parent_of.get(r.room_id))}
-        return self._apply(
-            Change(f"Taken out of the tree: {names}", old_parents | {r.room_id for r in rooms})
-        )
+        return self._apply(Change(f"Taken out of the tree: {names}", old_parents | removed))
 
     async def space_order(self, room_ref: str, position: int, actor: str) -> Change:
-        if not 0 <= position <= 9999:
-            raise ServiceError("The position must be between 0 and 9999.")
+        """Move a room to `position` (from 1) in its space; the others make room."""
+        if position < 1:
+            raise ServiceError("Positions start at 1.")
         room = await self.resolve_room(room_ref)
+        tree = await load_tree(self.db)
+        parent = tree.parent_of.get(room.room_id)
+        if not parent:
+            raise ServiceError("That room isn't in the tree. Use !space add first.")
+        order = [c for c in tree.children_of(parent) if c != room.room_id]
+        position = min(position, len(order) + 1)  # too high means last
+        order.insert(position - 1, room.room_id)
         async with self.db.session() as s:
-            row = await s.get(Hierarchy, room.room_id)
-            if row is None or row.parent_id is None:
-                raise ServiceError("That room isn't in the tree. Use !space add first.")
-            row.position = position
-            parent = row.parent_id
+            await self._number(s, order)
             self._audit(s, actor, "tree.order", room_id=room.room_id, position=position)
         return self._apply(
             Change(
                 f"{self.room_label(room.room_id, room.name)} is now at position {position}.",
-                {parent, room.room_id},
+                {parent},
             )
         )
 
@@ -1092,12 +1141,11 @@ class Services:
             await s.flush()  # the hierarchy row points at this room
             if parent is not None:
                 tree = await load_tree(self.db)
-                siblings = [tree.position.get(c, 0) for c in tree.children_of(parent.room_id)]
                 s.add(
                     Hierarchy(
                         child_id=room_id,
                         parent_id=parent.room_id,
-                        position=max(siblings, default=-1) + 1,
+                        position=len(tree.children_of(parent.room_id)) + 1,
                     )
                 )
             self._audit(

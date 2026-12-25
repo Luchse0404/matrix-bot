@@ -9,21 +9,30 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 
 > **Status:** all six phases are built: role-based power levels and access, the
 > user lifecycle, timed bans, chat commands, the web UI and space hierarchy
-> management. Next step: testing on a live homeserver.
+> management. A first round of testing on a live homeserver is done.
 
 ## Running with Docker
 
 Images are published for `linux/amd64` and `linux/arm64`:
 
 ```sh
-cp .env.example .env        # fill in the homeserver, bot account and controllers
+git clone https://github.com/Luchse0404/matrix-bot.git
+cd matrix-bot
+cp .env.example .env        # a hidden file (ls -a); fill in homeserver, bot account, admins
 mkdir -p data && sudo chown 1000:1000 data   # the container runs as uid 1000
 docker compose up -d
+docker compose logs -f matrix-bot            # "Initial sync done" means it's running
 ```
 
-The web UI listens on `http://127.0.0.1:8080` (health check: `/healthz`). To
-reach it from elsewhere, put nginx in front and set `WEB_BASE_URL` to the
-public `https://` address.
+To **build the image yourself** instead of downloading it, comment out `image:`
+and activate `build: .` in `docker-compose.yml`, then run
+`docker compose up -d --build`. Repeat that after every `git pull`.
+
+If the homeserver runs on the same machine, use its normal address in
+`MATRIX_HOMESERVER`: inside the container, `localhost` is the container itself.
+
+The web UI listens on `http://127.0.0.1:8080` (health check: `/healthz`). See
+[Web UI](#web-ui) for reaching it from other devices.
 
 ### Bot account
 
@@ -45,8 +54,15 @@ has unlimited power and isn't listed in the power levels. The bot handles this.
 ### First steps in chat
 
 1. Create a room for admins, invite the bot, and send `!setup command` there.
-2. In your community space (with the bot at level 90), send `!setup root`.
+2. Invite the bot to your community space, give it level 90, and choose the space
+   in the web UI under **Settings → Root space**. (`!setup root` does the same,
+   but many clients can't send messages in a space.) Levels below 90 that were
+   set by hand in that space are reset, because levels come from roles.
 3. Optionally create a public help room and send `!setup help` there.
+
+   The command and help rooms must be **unencrypted**, because the bot can't read
+   encrypted messages. Encryption can't be turned off again later, and some
+   clients enable it by default for new private rooms.
 4. Create roles and give them rooms, for example:
    ```
    !role create members
@@ -54,10 +70,13 @@ has unlimited power and isn't listed in the power levels. The bot handles this.
    !room manage General
    !give @alice:example.org members
    ```
-5. Optionally create a space for admins only, invite the bot and send
-   `!setup management` there: every managed room is added to it.
+   Give a role access *before* managing a room: in a managed room, everyone
+   below level 90 without such a role is kicked.
+5. Optionally create a space for admins only, invite the bot and choose it under
+   **Settings → Management space**: every managed room and subspace is added to
+   it. It stays separate from the root space.
 6. `!space tree` shows the root space's structure (rooms already in it were
-   imported at `!setup root`); `!room create "Book club" Community` creates a
+   imported when you chose it); `!room create "Book club" Community` creates a
    managed room inside a space.
 7. `!help` lists every command; `!status` shows rooms with problems.
 
@@ -85,7 +104,25 @@ in you stay signed in for 30 days.
 The **access grid** shows every managed room against every role, so you can set
 many power levels at once. Admins are added and removed under **Admins**.
 
-To use it from elsewhere, put nginx in front and set `WEB_BASE_URL`:
+Under **Spaces** you arrange the rooms of the root space. Moving a room to another
+position shifts the others. The order follows the Matrix specification, and
+clients such as Sable show it. Element's room list may show a different order.
+
+#### From other devices
+
+Login links always use the address in `WEB_BASE_URL`, not the one in your
+browser. Otherwise somebody could request a link in your name that leads to
+their own site.
+
+For a quick test in a network you trust (the connection isn't encrypted), change
+the port in `docker-compose.yml` to `"8080:8080"` and set the machine's address:
+
+```sh
+WEB_BASE_URL=http://192.168.1.50:8080   # in .env
+```
+
+For everything else, put nginx in front and set `WEB_BASE_URL` to the public
+`https://` address:
 
 ```nginx
 server {

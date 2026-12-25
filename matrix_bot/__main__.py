@@ -81,6 +81,7 @@ async def run(settings: Settings) -> None:
             grace=timedelta(days=settings.grace_days),
             creator=client,
             new_room_version=settings.new_room_version,
+            on_root_set=lifecycle.sync_root,
         )
         syntax = BangSyntax()
         dispatcher = Dispatcher(build_registry(services, syntax), syntax, services, client)

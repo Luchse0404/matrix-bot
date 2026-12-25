@@ -4,9 +4,9 @@
 <h1>Spaces</h1>
 <p class="muted">The tree of the root space. The bot keeps every space's children (and the
 managed rooms' parent links) in line with it. Rooms the bot doesn't know are never removed.
-Lower positions come first.</p>
+Moving a room to another position shifts the others.</p>
 {% if not view.root %}
-<p class="warn">No root space yet. Set it under <a href="/settings">Settings</a> or with <code>!setup root</code>.</p>
+<p class="warn">No root space yet. Set it under <a href="/settings">Settings</a>.</p>
 {% else %}
 <div class="panel"><table>
   <tr><th>Room</th><th>Inside</th><th>Position</th></tr>
@@ -14,7 +14,7 @@ Lower positions come first.</p>
   {% for n in view.nodes %}
   <tr>
     <td style="padding-left: {{ 10 + n.depth * 22 }}px">
-      {{ "▸" if n.is_space else "·" }} <a href="/rooms/{{ n.room_id|q }}">{{ n.name or n.room_id }}</a>
+      {{ "▸" if n.is_space else "·" }} <a href="/rooms/{{ n.room_id|q }}?from=tree">{{ n.name or n.room_id }}</a>
       {% if not n.managed %}<span class="tag">not managed</span>{% endif %}
     </td>
     <td>
@@ -32,8 +32,13 @@ Lower positions come first.</p>
     <td>
       <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="action" value="order"><input type="hidden" name="room_id" value="{{ n.room_id }}">
-        <input type="number" name="position" value="{{ n.position }}" min="0" max="9999" style="width: 80px" aria-label="Position">
+        <input type="number" name="position" value="{{ n.position }}" min="1" max="{{ n.siblings }}" style="width: 70px" aria-label="Position">
         <button class="secondary">Save</button>
+      </form>
+      <form method="post" class="row" style="margin-top: 4px"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="order"><input type="hidden" name="room_id" value="{{ n.room_id }}">
+        <button class="secondary" name="position" value="{{ n.position - 1 }}" aria-label="Move {{ n.name or n.room_id }} up" {{ "disabled" if n.position == 1 }}>↑</button>
+        <button class="secondary" name="position" value="{{ n.position + 1 }}" aria-label="Move {{ n.name or n.room_id }} down" {{ "disabled" if n.position == n.siblings }}>↓</button>
       </form>
     </td>
   </tr>
@@ -60,7 +65,7 @@ Lower positions come first.</p>
 <p class="muted">{{ hint }}</p>
 <div class="panel"><table>
   {% for r in rooms %}
-  <tr><td><a href="/rooms/{{ r.room_id|q }}">{{ r.name or r.room_id }}</a>{% if r.is_space %} <span class="tag">space</span>{% endif %}</td>
+  <tr><td><a href="/rooms/{{ r.room_id|q }}?from=tree">{{ r.name or r.room_id }}</a>{% if r.is_space %} <span class="tag">space</span>{% endif %}</td>
     <td>
       {% if view.root %}
       <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">

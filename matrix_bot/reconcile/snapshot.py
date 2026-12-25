@@ -88,9 +88,12 @@ async def load_tree(db: Database) -> Tree:
         }
         rooms = (await s.scalars(select(Room))).all()
         rows = (await s.scalars(select(Hierarchy))).all()
+    # The root and management spaces never have a place inside the tree.
+    root, management = settings.get(ROOT_SPACE_KEY), settings.get(MANAGEMENT_SPACE_KEY)
+    rows = [r for r in rows if r.child_id not in (root, management) and r.parent_id != management]
     return Tree(
-        root=settings.get(ROOT_SPACE_KEY),
-        management=settings.get(MANAGEMENT_SPACE_KEY),
+        root=root,
+        management=management,
         parent_of={r.child_id: r.parent_id for r in rows},
         position={r.child_id: r.position for r in rows},
         is_space={r.room_id: r.is_space for r in rooms},

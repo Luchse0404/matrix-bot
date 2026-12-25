@@ -1,12 +1,15 @@
 """Helpers shared by the end-to-end scripts."""
 
+import os
 import sys
 import time
 
 import httpx
 
 HS = "http://localhost:8008/_matrix/client/v3"
-BOT, OWNER, ALICE, BOB, EVE = (f"@{u}:localhost" for u in ("bot", "owner", "alice", "bob", "eve"))
+# Another bot account (E2E_BOT) lets several checks run at the same time.
+BOT = os.environ.get("E2E_BOT", "@bot:localhost")
+OWNER, ALICE, BOB, EVE = (f"@{u}:localhost" for u in ("owner", "alice", "bob", "eve"))
 PL = ("m.room.power_levels", "")
 EPOCH = "2026-01-01"
 

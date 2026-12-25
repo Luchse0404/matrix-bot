@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ info.room.name or info.room.room_id }}{% endblock %}
 {% block content %}
-<p><a href="/rooms">← Rooms</a></p>
+<p>{% if from_tree %}<a href="/tree">← Spaces</a>{% else %}<a href="/rooms">← Rooms</a>{% endif %}</p>
 <h1>{{ info.room.name or info.room.room_id }}</h1>
 <p class="muted mono">{{ info.room.room_id }}</p>
 <div class="panel row">

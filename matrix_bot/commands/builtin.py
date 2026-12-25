@@ -107,10 +107,10 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
     async def status(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
         st = await s.status()
         lines = [
-            f"Root space: {st.root or 'not set (use !setup root)'}",
+            f"Root space: {st.root or 'not set (web UI: Settings)'}",
             f"Command room: {st.command_room or 'not set'}",
             f"Help room: {st.help_room or 'not set (use !setup help)'}",
-            f"Management space: {st.management or 'not set (use !setup management)'}",
+            f"Management space: {st.management or 'not set (web UI: Settings)'}",
             f"Rooms: {st.managed} managed, {st.unmanaged} not managed",
             f"Waiting for update: {st.pending}",
         ]
@@ -333,7 +333,7 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
     async def space_tree(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
         view = await s.tree()
         if not view.root:
-            return "No root space yet. Send !setup root inside it."
+            return "No root space yet. Choose one in the web UI under Settings."
         lines = [s.room_label(view.root)]
         for node in view.nodes:
             marker = "▸ " if node.is_space else "- "
