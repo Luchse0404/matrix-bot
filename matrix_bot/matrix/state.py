@@ -58,6 +58,7 @@ class RoomState:
     name: str | None = None
     is_space: bool = False
     join_rule: str | None = None
+    creator: str | None = None
     # Room v12+ ("hydra"): creators have infinite power and must not appear in `users`.
     creators: frozenset[str] = frozenset()
     # m.space.child / m.space.parent by state key; only events with a non-empty "via".
@@ -105,6 +106,7 @@ class RoomState:
             return etype
         if etype == "m.room.create":
             self.is_space = content.get("type") == "m.space"
+            self.creator = str(event.get("sender", ""))
             if creators_are_privileged(str(content.get("room_version", "1"))):
                 extra = content.get("additional_creators") or []
                 self.creators = frozenset(

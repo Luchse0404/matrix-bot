@@ -9,8 +9,10 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from matrix_bot.db.models import AuditLog, DirectRoom, PendingDeletion, Setting
+from matrix_bot.db.models import AuditLog, DirectRoom, PendingDeletion, Room, Setting
+from matrix_bot.matrix.client import MatrixConnectionError, MatrixError
 from matrix_bot.matrix.state import RoomState
+from matrix_bot.matrix.sync import SyncLoop
 from matrix_bot.services import ServiceError
 from tests.fakes import BOT, member
 from tests.test_commands import ADMIN, ALICE, CMD, GENERAL, HELP, T0, chat  # noqa: F401
@@ -20,6 +22,10 @@ DM = "!dm1:example.org"
 
 def dm_state(room_id=DM, *events, user_level=None, events_default=100):
     state = RoomState(room_id)
+    state.apply({"type": "m.room.create", "state_key": "", "sender": BOT, "content": {}})
+    state.apply(
+        {"type": "m.room.name", "state_key": "", "sender": BOT, "content": {"name": "Role bot"}}
+    )
     users = {BOT: 100} | ({ALICE: user_level} if user_level is not None else {})
     state.apply(
         {
@@ -37,6 +43,7 @@ def dm_state(room_id=DM, *events, user_level=None, events_default=100):
 @pytest.fixture
 def bot(chat):  # noqa: F811
     chat.clock.now = T0
+    chat.cache.complete = True
     created = []
 
     def create(request, body):
@@ -49,6 +56,25 @@ def bot(chat):  # noqa: F811
     chat.created = created
     chat.hs.requests.clear()
     return chat
+
+
+def serve_state(bot, room_id, *events, user_level=None, events_default=100):
+    """What the server answers for GET /state."""
+    users = {BOT: 100} | ({ALICE: user_level} if user_level is not None else {})
+    full = [
+        {"type": "m.room.create", "state_key": "", "sender": BOT, "content": {}},
+        {"type": "m.room.name", "state_key": "", "sender": BOT, "content": {"name": "Role bot"}},
+        {
+            "type": "m.room.power_levels",
+            "state_key": "",
+            "sender": BOT,
+            "content": {"users": users, "events_default": events_default},
+        },
+        member(BOT, "join"),
+        member(ALICE, "invite", sender=BOT),
+        *events,
+    ]
+    bot.hs.on("GET", rf"/rooms/{room_id}/state", lambda r, b: httpx.Response(200, json=full))
 
 
 async def post(bot, body, *, room=HELP, sender=ALICE, event_id="$cmd"):
@@ -109,6 +135,7 @@ async def test_old_writable_room_is_replaced(bot, db):
     async with db.session() as s:
         s.add(DirectRoom(user_id=ALICE, room_id=old))
     bot.cache.rooms[old] = dm_state(old, member(ALICE, "join"), user_level=100, events_default=0)
+    serve_state(bot, old, member(ALICE, "join"), user_level=100, events_default=0)
     await post(bot, "!help")
     assert len(bot.created) == 1 and sent_to(bot, old) == []
     assert ("POST", f"/rooms/{old}/leave", {}) in bot.hs.writes()
@@ -247,3 +274,91 @@ async def test_background_message_may_fail(bot):
     )
     bot.dms.send_soon(ALICE, "second")
     await asyncio.gather(*bot.dms._tasks)  # logged, not raised
+
+
+# ------------------------------------------------------------------- never a second chat
+
+
+async def test_homeserver_error_does_not_create_a_second_room(bot, db):
+    await post(bot, "!help")
+    bot.cache.forget(DM)  # right after a restart
+    bot.hs.on("GET", r"/rooms/.+/state", lambda r, b: httpx.Response(502, text="oops"))
+    with pytest.raises(MatrixError):
+        await bot.dms.send(ALICE, "hi")
+    assert len(bot.created) == 1
+    serve_state(bot, DM)
+    await bot.dms.send(ALICE, "hi")
+    assert len(bot.created) == 1 and sent_to(bot, DM)[-1] == "hi"
+
+
+async def test_incomplete_memory_is_checked_with_the_server(bot, db):
+    await post(bot, "!help")
+    bot.cache.rooms[DM] = RoomState(DM)
+    bot.cache.rooms[DM].apply(member(ALICE, "join"))
+    serve_state(bot, DM)
+    await bot.dms.send(ALICE, "hi")
+    assert len(bot.created) == 1
+
+
+async def forget_database(db):
+    async with db.session() as s:
+        await s.delete(await s.get(DirectRoom, ALICE))
+
+
+async def test_existing_room_is_found_after_losing_the_database(bot, db):
+    await post(bot, "!help")
+    other = "!unused:example.org"
+    bot.cache.rooms[other] = dm_state(other)  # an older one, only invited
+    bot.cache.rooms[DM].apply(member(ALICE, "join"))
+    await forget_database(db)
+    async with db.session() as s:
+        s.add(Room(room_id=DM, name="Role bot"))  # registered by an older version
+    await bot.dms.send(ALICE, "hi")
+    assert len(bot.created) == 1 and sent_to(bot, DM)[-1] == "hi"
+    async with db.session() as s:
+        assert (await s.get(DirectRoom, ALICE)).room_id == DM
+        assert await s.get(Room, DM) is None
+
+
+async def test_only_the_bots_own_read_only_chats_count(bot, db):
+    def variant(room_id, *events, **kw):
+        bot.cache.rooms[room_id] = dm_state(room_id, member(ALICE, "join"), *events, **kw)
+
+    def state(etype, content, sender=BOT):
+        return {"type": etype, "state_key": "", "sender": sender, "content": content}
+
+    variant("!writable:x.org", events_default=0)
+    variant("!third:x.org", member(ADMIN, "join"))
+    variant("!renamed:x.org", state("m.room.name", {"name": "Something else"}))
+    variant("!foreign:x.org", state("m.room.create", {}, sender=ALICE))
+    await bot.dms.send(ALICE, "hi")
+    assert len(bot.created) == 1 and sent_to(bot, DM) == ["hi"]
+
+
+async def test_waits_for_the_room_list_instead_of_guessing(bot):
+    bot.cache.complete = False
+    bot.dms.ready_timeout = 0.5
+    with pytest.raises(MatrixConnectionError):
+        await bot.dms.send(ALICE, "hi")
+    assert bot.created == []
+
+
+async def test_lost_chats_are_not_listed_as_rooms(bot, db):
+    sync = SyncLoop(bot.dispatcher.client, bot.cache, db)
+    events = [
+        {"type": "m.room.create", "state_key": "", "sender": BOT, "content": {}},
+        {"type": "m.room.name", "state_key": "", "sender": BOT, "content": {"name": "Role bot"}},
+        {
+            "type": "m.room.power_levels",
+            "state_key": "",
+            "sender": BOT,
+            "content": {"users": {BOT: 100}, "events_default": 100},
+        },
+        member(BOT, "join"),
+        member(ALICE, "join"),
+    ]
+    await sync.handle(
+        {"rooms": {"join": {"!lost:x.org": {"state": {"events": events}}}}}, initial=True
+    )
+    async with db.session() as s:
+        assert await s.get(Room, "!lost:x.org") is None

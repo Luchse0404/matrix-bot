@@ -252,7 +252,10 @@ removed admin doesn't come back on the next restart.
 - **Direct message rooms are read-only for the user:** sending anything, changing
   the room and inviting all need level 100, which only the bot has. The bot
   accepts no commands there, not even from admins. Older DM rooms where the user
-  can write are replaced on the next message. If a user leaves, they're invited
+  can write are replaced on the next message. Before creating a room, the bot looks
+  for an existing one: created by itself, named "Role bot", read-only, with only
+  that user. So a lost database doesn't lead to a second chat. If the homeserver
+  can't be asked, the message fails instead. If a user leaves, they're invited
   to the same room again instead of a new one.
 - **Flood protection:** users who aren't admins get five commands per minute;
   anything beyond that is ignored.

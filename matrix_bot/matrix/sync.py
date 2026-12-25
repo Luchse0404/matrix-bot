@@ -29,6 +29,7 @@ from matrix_bot.db.models import (
     Setting,
 )
 from matrix_bot.matrix.client import MatrixClient, MatrixConnectionError, MatrixError
+from matrix_bot.matrix.dm import dm_partner
 from matrix_bot.matrix.state import StateCache
 
 log = logging.getLogger(__name__)
@@ -198,6 +199,11 @@ class SyncLoop:
         async with self.db.session() as s:
             # DM rooms (login links) are not community rooms.
             direct = set((await s.scalars(select(DirectRoom.room_id))).all())
+            # Also those missing from the database, e.g. after it was lost.
+            for room_id in result.changed_rooms:
+                state = self.cache.get(room_id)
+                if state is not None and dm_partner(state, self.client.user_id):
+                    direct.add(room_id)
             known = {
                 r.room_id: r
                 for r in (
