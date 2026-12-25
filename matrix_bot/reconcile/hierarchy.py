@@ -11,7 +11,9 @@ Safety rules, so a fresh setup never wipes an existing space structure:
   (a row is created for it) instead of removed.
 - Only rows decide removals: a room with a row under another parent, or a detached
   row (parent NULL), is removed from the other spaces of the tree.
-- The management space is add-only.
+- The management space and the root space stay separate: neither is ever put inside
+  the other, and links between them are removed.
+- Apart from that, the management space is add-only.
 """
 
 from __future__ import annotations
@@ -59,6 +61,15 @@ class Tree:
         kids = [c for c, p in self.parent_of.items() if p == space]
         return sorted(kids, key=lambda c: (self.position.get(c, 0), c))
 
+    def renumbered(self) -> dict[str, int]:
+        """Positions that must change so every space counts 1, 2, 3, … without gaps."""
+        changes: dict[str, int] = {}
+        for parent in {p for p in self.parent_of.values() if p}:
+            for position, child in enumerate(self.children_of(parent), start=1):
+                if self.position.get(child) != position:
+                    changes[child] = position
+        return changes
+
     def descendants(self, room_id: str) -> set[str]:
         found: set[str] = set()
         todo = [room_id]
@@ -90,7 +101,9 @@ def find_imports(
         if not _joined(state, bot):
             continue
         assert state is not None
-        for index, (child, content) in enumerate(sorted(state.children.items())):
+        # New rooms go after the ones already placed, in the order clients show them.
+        position = max((tree.position.get(c, 0) for c in tree.children_of(space)), default=0)
+        for child, _ in sorted(state.children.items(), key=_client_order):
             if (
                 child in tree.parent_of
                 or child in seen
@@ -99,14 +112,16 @@ def find_imports(
             ):
                 continue
             seen.add(child)
-            imports.append((child, space, _position_from(content.get("order"), index)))
+            position += 1
+            imports.append((child, space, position))
     return imports
 
 
-def _position_from(order: Any, fallback: int) -> int:
-    if isinstance(order, str) and order.isdigit():
-        return int(order)
-    return fallback
+def _client_order(item: tuple[str, JSON]) -> tuple[bool, str, str]:
+    """Children with an "order" come first, compared as text; then by room ID."""
+    child, content = item
+    order = content.get("order")
+    return (False, order, child) if isinstance(order, str) else (True, "", child)
 
 
 def plan_tree(tree: Tree, cache: Callable[[str], RoomState | None], bot: str) -> list[StateOp]:
@@ -128,8 +143,8 @@ def plan_tree(tree: Tree, cache: Callable[[str], RoomState | None], bot: str) ->
                 content["order"] = order
                 ops.append((space, "m.space.child", child, content))
         for child in sorted(state.children):
-            if child not in wanted and child in tree.parent_of:
-                ops.append((space, "m.space.child", child, {}))  # moved or detached
+            if child not in wanted and (child in tree.parent_of or child == tree.management):
+                ops.append((space, "m.space.child", child, {}))  # moved, detached, management
 
     for child, parent in sorted(tree.parent_of.items()):
         if child not in tree.managed:
@@ -147,7 +162,9 @@ def plan_tree(tree: Tree, cache: Callable[[str], RoomState | None], bot: str) ->
     mgmt = cache(tree.management) if tree.management else None
     if tree.management and _joined(mgmt, bot):
         assert mgmt is not None
-        for room_id in sorted(tree.managed | spaces):
-            if room_id != tree.management and room_id not in mgmt.children:
+        for room_id in sorted((tree.managed | spaces) - {tree.management, tree.root}):
+            if room_id not in mgmt.children:
                 ops.append((tree.management, "m.space.child", room_id, {"via": [server]}))
+        if tree.root and tree.root in mgmt.children:
+            ops.append((tree.management, "m.space.child", tree.root, {}))
     return ops

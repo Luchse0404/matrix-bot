@@ -104,6 +104,20 @@ wait("old room removed from the root space", lambda: child(root, old) is None)
 time.sleep(3)
 wait("old room stays out", lambda: child(root, old) is None, 2)
 wait("room the bot doesn't know is still there", lambda: child(root, stranger), 2)
-expect(owner, cmd_room, f'!space order "{GAMES}" 0', "position 0")
-wait("order applied", lambda: (child(root, games) or {}).get("order") == "0000")
+expect(owner, cmd_room, f'!space order "{GAMES}" 1', "position 1")
+wait("order applied", lambda: (child(root, games) or {}).get("order") == "0001")
+wait(
+    "root and management space stay separate",
+    lambda: child(mgmt, root) is None and child(root, mgmt) is None,
+    5,
+)
+
+print("5. Switching the root space")
+wait("owner still in the old root space", lambda: membership(root, OWNER) == "join")
+other = create(f"Other {RUN}", preset="public_chat", space=True)
+alice = TestUser("alice")
+alice.call("POST", f"/join/{root}", json={})
+expect(owner, other, "!setup root", "Stopped managing the previous one")
+time.sleep(5)
+wait("nobody was kicked from the old one", lambda: membership(root, alice.id) == "join", 5)
 print("ALL OK")

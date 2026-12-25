@@ -173,8 +173,13 @@ line with the `hierarchy` table (`matrix_bot/reconcile/hierarchy.py`):
   position (zero-padded, so it sorts as text).
 - Managed child rooms get an `m.space.parent` (canonical) for their parent.
   Links to other spaces of the tree are removed when a room moves.
-- The management space gets every managed room and every tree space as a flat
-  child list. It is **add-only**: the bot never removes anything there.
+- The management space gets every managed room and subspace as a flat child list.
+  It is **add-only**, with one exception: the root space and the management space
+  stay separate, so links between the two are removed.
+- Positions count 1, 2, 3, … in every space. Moving a room shifts the others,
+  leaving a space closes the gap, and duplicates are renumbered.
+- Choosing another root space stops managing the previous one. Otherwise it would
+  be an ordinary managed space without roles, and everyone would be kicked.
 
 Safety rules, so a fresh setup can't wipe an existing structure:
 - Rooms the bot doesn't know are never removed from a space.

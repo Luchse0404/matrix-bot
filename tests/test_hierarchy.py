@@ -118,7 +118,7 @@ def test_parent_links_only_in_managed_rooms():
 def test_management_space_is_add_only():
     cache = {ROOT: space(ROOT), MGMT: space(MGMT, (UNKNOWN, None), (C, None))}
     ops = plan_tree(tree({}, managed={A, ROOT}), cache.get, BOT)
-    assert {op[2] for op in ops if op[0] == MGMT} == {A, ROOT}
+    assert {op[2] for op in ops if op[0] == MGMT} == {A}  # never the root space
     assert all(op[3] for op in ops if op[0] == MGMT)  # never removes
 
 
@@ -129,8 +129,7 @@ def test_imports_known_children_without_rows():
     }
     t = tree({C: None})
     imports = find_imports(t, cache.get, BOT)
-    assert (A, ROOT, 3) in imports  # position from "order"
-    assert (SUB, ROOT, 2) in imports  # unusable order: index among the children
+    assert imports == [(A, ROOT, 1), (SUB, ROOT, 2)]  # numbered in "order" order
     assert all(child not in (UNKNOWN, C) for child, _, _ in imports)  # unknown / detached
 
 
@@ -227,7 +226,7 @@ async def rows(db):
 async def test_existing_structure_is_imported_not_wiped(env):
     services, rec, hs, created, db = env
     await rec.reconcile_tree()
-    assert await rows(db) == {A: (ROOT, 0), SUB: (ROOT, 1), B: (SUB, 0)}
+    assert await rows(db) == {A: (ROOT, 1), SUB: (ROOT, 2), B: (SUB, 1)}
     writes = hs.writes()
     assert not any(body == {} for _, _, body in writes)  # nothing removed
     # Managed children get parent links; the management space gets every managed room.
@@ -253,7 +252,7 @@ async def test_move_remove_and_loops(env):
     assert (
         "PUT",
         f"/rooms/{SUB}/state/m.space.child/{A}",
-        {"via": ["example.org"], "order": "0001"},
+        {"via": ["example.org"], "order": "0002"},
     ) in writes
 
     with pytest.raises(ServiceError, match="loop"):
@@ -267,16 +266,11 @@ async def test_move_remove_and_loops(env):
     await rec.reconcile_tree()
     assert ("PUT", f"/rooms/{SUB}/state/m.space.child/{B}", {}) in hs.writes()
     await rec.reconcile_tree()
-    assert (await rows(db))[B] == (None, 0)  # stays out, not re-imported
+    assert (await rows(db))[B][0] is None  # stays out, not re-imported
 
-    await services.space_order("Lounge", 7, OWNER)
-    hs.requests.clear()
-    await rec.reconcile_tree()
-    assert (
-        "PUT",
-        f"/rooms/{ROOT}/state/m.space.child/{C}",
-        {"via": ["example.org"], "order": "0007"},
-    ) in hs.writes()
+    change = await services.space_order("Lounge", 7, OWNER)
+    assert "position 2" in change.message  # beyond the end means last
+
     view = await services.tree()
     assert [(n.name, n.depth) for n in view.nodes] == [
         ("Games", 1),
@@ -323,13 +317,126 @@ async def test_chat_commands(env):
     tree_text = await say("!space tree")
     assert tree_text.splitlines()[:4] == [
         "Community (!root:example.org)",
-        "  - General  [0]",
-        "  ▸ Games (not managed)  [1]",
-        "    - Chess  [0]",
+        "  - General  [1]",
+        "  ▸ Games (not managed)  [2]",
+        "    - Chess  [1]",
     ]
     assert "Created the room" in await say('!room create "Book club" Games')
     assert "Created the space" in await say("!space create Arcade")
     assert "→ Games" in await say("!space add Games Lounge")
     assert "Taken out of the tree" in await say("!space remove Lounge")
-    assert "position 3" in await say("!space order Chess 3")
-    assert "management space" in await say("!setup management")
+    assert "position 1" in await say("!space order Chess 1")
+    assert "start at 1" in await say("!space order Chess 0")
+    assert "not a space" in await say("!setup management")
+
+
+# --------------------------------------------------------------------------- positions
+
+
+async def four_rooms(db, services):
+    """Rooms 1-4 in the root space, in that order."""
+    ids = [f"!r{i}:example.org" for i in (1, 2, 3, 4)]
+    async with db.session() as s:
+        s.add_all(Room(room_id=r, name=f"Room {r[2]}") for r in ids)
+    await services.space_add("Community", ids, OWNER)
+    return ids
+
+
+async def order(services, parent=ROOT):
+    return [(n.name, n.position) for n in (await services.tree()).nodes if n.parent_id == parent]
+
+
+async def test_moving_a_room_shifts_the_others(env):
+    services, rec, hs, created, db = env
+    await four_rooms(db, services)
+    await services.space_order("Room 4", 2, OWNER)
+    assert await order(services) == [("Room 1", 1), ("Room 4", 2), ("Room 2", 3), ("Room 3", 4)]
+    await services.space_order("Room 1", 3, OWNER)  # and downwards
+    assert await order(services) == [("Room 4", 1), ("Room 2", 2), ("Room 1", 3), ("Room 3", 4)]
+    await services.space_order("Room 4", 99, OWNER)
+    assert (await order(services))[-1] == ("Room 4", 4)
+
+
+async def test_leaving_a_space_closes_the_gap(env):
+    services, rec, hs, created, db = env
+    await four_rooms(db, services)
+    await services.space_add("Community", ["Games"], OWNER)
+    await services.space_add("Games", ["Room 2"], OWNER)
+    await services.space_remove(["Room 3"], OWNER)
+    assert await order(services) == [("Room 1", 1), ("Room 4", 2), ("Games", 3)]
+    assert await order(services, SUB) == [("Room 2", 1)]
+    await services.space_add("Community", ["Room 1"], OWNER)  # already there: stays put
+    assert (await order(services))[0] == ("Room 1", 1)
+
+
+async def test_conflicting_positions_are_renumbered(env):
+    services, rec, hs, created, db = env
+    async with db.session() as s:
+        s.add_all(
+            [
+                Hierarchy(child_id=A, parent_id=ROOT, position=0),
+                Hierarchy(child_id=C, parent_id=ROOT, position=5),
+                Hierarchy(child_id=SUB, parent_id=ROOT, position=5),
+            ]
+        )
+    shown = [n for n, _ in await order(services)]
+    await rec.reconcile_tree()
+    stored = await rows(db)
+    assert [stored[r][1] for r in (A, C, SUB)] == [1, 2, 3]
+    assert [n for n, _ in await order(services)] == shown  # same order as before
+
+
+# --------------------------------------------------------------------------- root / management
+
+
+async def test_existing_links_between_root_and_management_are_removed(env):
+    """Links set by older versions, or by a client, and even an imported row."""
+    services, rec, hs, created, db = env
+    for parent, child in ((MGMT, ROOT), (ROOT, MGMT)):
+        rec.cache.rooms[parent].apply(
+            {"type": "m.space.child", "state_key": child, "sender": BOT, "content": VIA}
+        )
+    async with db.session() as s:
+        s.add(Hierarchy(child_id=MGMT, parent_id=ROOT, position=0))
+    await rec.reconcile_tree()
+    assert ("PUT", f"/rooms/{MGMT}/state/m.space.child/{ROOT}", {}) in hs.writes()
+    assert ("PUT", f"/rooms/{ROOT}/state/m.space.child/{MGMT}", {}) in hs.writes()
+    assert MGMT not in [n.room_id for n in (await services.tree()).nodes]
+    assert SUB in rec.cache.rooms[MGMT].children  # subspaces still belong there
+    hs.requests.clear()
+    await rec.reconcile_tree()
+    assert hs.writes() == []
+
+
+async def test_root_and_management_must_differ(env):
+    services, *_ = env
+    for kind, room_id in (("root", MGMT), ("management", ROOT)):
+        with pytest.raises(ServiceError, match="must be different"):
+            await services.setup_room(kind, room_id, OWNER)
+    with pytest.raises(ServiceError, match="can't be part"):
+        await services.space_add("Community", ["Mgmt"], OWNER)
+    with pytest.raises(ServiceError, match="filled automatically"):
+        await services.space_add("Mgmt", ["General"], OWNER)
+
+
+async def test_switching_the_root_space_kicks_nobody(env):
+    services, rec, hs, created, db = env
+    alice = "@alice:example.org"
+    rec.cache.rooms[ROOT].apply(member(alice, "join"))
+    registered = []
+
+    async def on_root_set(room_id):
+        registered.append(room_id)
+
+    services.on_root_set = on_root_set
+    async with db.session() as s:  # only the spaces matter here
+        for room_id in (A, B, C):
+            (await s.get(Room, room_id)).managed = False
+    change = await services.setup_room("root", SUB, OWNER)
+    assert "Stopped managing the previous one: Community" in change.message
+    await rec.reconcile({"*"})
+    assert not any(p.endswith(("/kick", "/ban")) for _, p, _ in hs.writes())
+    assert registered == [SUB]  # members already in the space are registered at once
+    async with db.session() as s:
+        assert not (await s.get(Room, ROOT)).managed
+        assert (await s.get(Room, SUB)).managed

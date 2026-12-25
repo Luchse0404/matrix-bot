@@ -48,6 +48,7 @@ input[type=text], input[type=number], select, textarea {
 }
 textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 13px; }
 button { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+button:disabled { opacity: .35; cursor: default; }
 button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--line); }
 button.danger { background: transparent; color: var(--err); border: 1px solid var(--line); }
 form.inline { display: inline; }

@@ -323,6 +323,7 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
             user,
             session,
             info=info,
+            from_tree=request.query_params.get("from") == "tree",
             all_roles=await services.list_roles(),
             templates=await services.list_templates(),
             max_level=services.max_level,
@@ -333,6 +334,8 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
         user, session = await admin(request)
         f = await form(request, session)
         here = f"/rooms/{quote(room_id, safe='')}"
+        if request.query_params.get("from") == "tree":
+            here += "?from=tree"  # keep the way back to the Spaces page
         action = f.get("action")
         if action in ("manage", "unmanage"):
             return await run(here, services.set_managed(room_id, action == "manage", user))

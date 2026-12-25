@@ -158,6 +158,14 @@ class Reconciler:
             log.info("Imported %d existing space children into the tree", len(imports))
             tree = await load_tree(self.db)
 
+        if renumbered := tree.renumbered():  # e.g. duplicate positions from older versions
+            async with self.db.session() as s:
+                for child, position in renumbered.items():
+                    row = await s.get(Hierarchy, child)
+                    if row is not None:
+                        row.position = position
+            tree = await load_tree(self.db)
+
         ops = plan_tree(tree, self.cache.get, bot)
         done = []
         for room_id, event_type, state_key, content in ops:

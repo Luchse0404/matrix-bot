@@ -337,6 +337,15 @@ async def test_tree_page(web):
         "/tree", data={"csrf": token, "action": "order", "room_id": GENERAL, "position": "x"}
     )
     assert "must be a number" in httpx.URL(r.headers["location"]).params["error"]
+
+    # A room opened from the Spaces page leads back there, also after saving something.
+    from_tree = f"/rooms/{GENERAL}?from=tree"
+    assert "from=tree" in (await client.get("/tree")).text
+    assert "← Spaces" in (await client.get(from_tree)).text
+    assert "← Rooms" in (await client.get(f"/rooms/{GENERAL}")).text
+    r = await client.post(from_tree, data={"csrf": token, "action": "sync"})
+    assert httpx.URL(r.headers["location"]).params["from"] == "tree"
+    assert "← Spaces" in (await client.get(r.headers["location"])).text
     r = await client.post(
         "/tree", data={"csrf": token, "action": "move", "room_id": GENERAL, "parent_id": ""}
     )
