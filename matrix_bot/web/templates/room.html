@@ -4,6 +4,12 @@
 <p>{% if from_tree %}<a href="/tree">← Spaces</a>{% else %}<a href="/rooms">← Rooms</a>{% endif %}</p>
 <h1>{{ info.room.name or info.room.room_id }}</h1>
 <p class="muted mono">{{ info.room.room_id }}</p>
+{% if gone %}
+<div class="panel row">
+  <span class="warn" style="flex: 1">The bot is no longer in this room. Invite it again, or remove the room with its role access and place in the spaces.</span>
+  <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="forget"><button class="danger">Remove room</button></form>
+</div>
+{% endif %}
 <div class="panel row">
   <span>{{ "Managed" if info.room.managed else "Not managed" }}
   {{ "root space" if info.is_root else ("space" if info.room.is_space else "room") }},

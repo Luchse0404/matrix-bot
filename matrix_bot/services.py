@@ -86,6 +86,9 @@ class AliasResolver(Protocol):
 
 class RoomCreator(Protocol):
     async def create_room(self, body: dict[str, Any]) -> str: ...
+    async def send_state(
+        self, room_id: str, event_type: str, content: dict[str, Any], state_key: str = ""
+    ) -> str: ...
 
 
 # --------------------------------------------------------------------------- result types
@@ -645,11 +648,61 @@ class Services:
 
     # ------------------------------------------------------------------ rooms
 
-    async def list_rooms(self) -> tuple[list[Room], list[Room]]:
+    def is_gone(self, room_id: str) -> bool:
+        """The bot knows this room but is no longer in it."""
+        state = self.cache.get(room_id)
+        joined = state is not None and state.membership(self.bot_id) == "join"
+        return self.cache.complete and not joined
+
+    async def _all_rooms(self) -> list[Room]:
         async with self.db.session() as s:
             rooms = (await s.scalars(select(Room))).all()
-        rooms = sorted(rooms, key=lambda r: (r.name or r.room_id).lower())
+        return sorted(rooms, key=lambda r: (r.name or r.room_id).lower())
+
+    async def list_rooms(self) -> tuple[list[Room], list[Room]]:
+        """Managed and unmanaged rooms the bot is in."""
+        rooms = [r for r in await self._all_rooms() if not self.is_gone(r.room_id)]
         return [r for r in rooms if r.managed], [r for r in rooms if not r.managed]
+
+    async def gone_rooms(self) -> list[Room]:
+        return [r for r in await self._all_rooms() if self.is_gone(r.room_id)]
+
+    async def forget_room(self, ref: str, actor: str) -> Change:
+        """Delete everything stored about a room the bot is no longer in."""
+        room = await self.resolve_room(ref)
+        label = self.room_label(room.room_id, room.name)
+        if not self.is_gone(room.room_id):
+            raise ServiceError(
+                f"The bot is still in {label}. Remove it from the room first, "
+                "or just stop managing it."
+            )
+        tree = await load_tree(self.db)
+        async with self.db.session() as s:
+            await s.execute(
+                delete(Setting).where(
+                    Setting.value == room.room_id,
+                    Setting.key.in_(
+                        [ROOT_SPACE_KEY, MANAGEMENT_SPACE_KEY, COMMAND_ROOM_KEY, HELP_ROOM_KEY]
+                    ),
+                )
+            )
+            await s.execute(delete(Room).where(Room.room_id == room.room_id))
+            self._audit(s, actor, "room.forget", room_id=room.room_id, name=room.name)
+        # Clients would keep showing a dead entry in the spaces.
+        failed = []
+        for space in sorted(tree.spaces() | {tree.management or ""}):
+            state = self.cache.get(space)
+            if state is None or room.room_id not in state.children or self.creator is None:
+                continue
+            try:
+                await self.creator.send_state(space, "m.space.child", {}, room.room_id)
+                state.children.pop(room.room_id, None)
+            except MatrixError:
+                failed.append(self.room_label(space))
+        message = f"Removed {label} from the bot, with its role access and place in the spaces."
+        if failed:
+            message += "\nCouldn't take it out of: " + ", ".join(failed)
+        return self._apply(Change(message, {p for p in tree.spaces() if p != room.room_id}))
 
     async def room_info(self, ref: str) -> RoomInfo:
         room = await self.resolve_room(ref)
@@ -1257,6 +1310,15 @@ class Services:
             found = room_problems(self.cache.get(room.room_id), self.bot_id)
             if found:
                 problems[self.room_label(room.room_id, room.name)] = found
+        special = {
+            await self.get_setting(key)
+            for key in (ROOT_SPACE_KEY, MANAGEMENT_SPACE_KEY, COMMAND_ROOM_KEY, HELP_ROOM_KEY)
+        }
+        for room in await self.gone_rooms():
+            if room.managed or room.room_id in special:
+                problems[self.room_label(room.room_id, room.name)] = [
+                    "the bot is no longer in this room: invite it again, or remove the room"
+                ]
         help_id = await self.get_setting(HELP_ROOM_KEY)
         state = self.cache.get(help_id) if help_id else None
         if help_id and state is not None and await self.help_delete_after():

@@ -164,6 +164,7 @@ To open a room to everyone, give the default role `everyone` access to it.
 | A level is changed by hand | Resets it to what the roles say |
 | Someone is banned | Bans them in the root space and every managed room, and sends members the reason, duration and end date |
 | A ban ends or is lifted | Unbans them everywhere and invites them back. Their roles are kept. |
+| The bot is removed from a room, or the room is deleted | Drops the room from its list. If roles or a place in a space are set up, it's kept under **Rooms → The bot is no longer in**, until you invite the bot again or remove it. |
 | A moderator bans someone by hand in one room | Leaves that ban alone |
 
 Every managed room is also checked in full every 15 minutes.
@@ -253,6 +254,7 @@ is optional.
 | `!room info <room>` | Roles, template and problems of a room |
 | `!room manage <room>` | Start managing a room |
 | `!room unmanage <room>` | Stop managing it; nothing in the room changes |
+| `!room forget <room>` | Delete a room the bot is no longer in, with its setup |
 | `!room grant <room…> <role> [level]` | Give a role access to rooms (level 0 to 89, default 0) |
 | `!room revoke <room…> <role>` | Remove that access |
 | `!room template <room> <template>` | Set a template, or `none` |

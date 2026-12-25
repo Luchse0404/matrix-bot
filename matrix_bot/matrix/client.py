@@ -252,6 +252,10 @@ class MatrixClient:
         data = await self.request("GET", f"/directory/room/{_q(alias)}")
         return str(data["room_id"])
 
+    async def joined_rooms(self) -> set[str]:
+        data = await self.request("GET", "/joined_rooms")
+        return set(data["joined_rooms"])
+
     async def get_state(self, room_id: str) -> list[JSON]:
         data = await self.request("GET", f"/rooms/{_q(room_id)}/state")
         return data if isinstance(data, list) else []  # type: ignore[return-value]

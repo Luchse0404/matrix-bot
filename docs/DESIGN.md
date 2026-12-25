@@ -306,6 +306,13 @@ log output.
     the admins are added as additional creators instead, so they keep full
     control, but nobody can outrank the bot in those rooms.
 
+- **Leaving a room:** the bot compares its list with the rooms it is really in at
+  startup, whenever it leaves a room, and about once a minute (homeservers may send
+  no event when a server admin deletes a room). Rooms without any
+  setup (roles, template, place in a space, special role) are dropped. Others are
+  kept and shown separately, so an accidental kick doesn't lose the setup.
+  Removing such a room by hand also takes it out of the spaces.
+
 ## 10. Bot account and language
 
 - The bot is a normal Matrix account. It logs in with either

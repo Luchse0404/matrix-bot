@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,7 +18,16 @@ from sqlalchemy import delete, select
 
 from matrix_bot.db import Database
 from matrix_bot.db.base import utcnow
-from matrix_bot.db.models import Controller, DirectRoom, ObservedLevel, Room
+from matrix_bot.db.models import (
+    AuditLog,
+    Controller,
+    DirectRoom,
+    Hierarchy,
+    ObservedLevel,
+    Room,
+    RoomRole,
+    Setting,
+)
 from matrix_bot.matrix.client import MatrixClient, MatrixConnectionError, MatrixError
 from matrix_bot.matrix.state import StateCache
 
@@ -26,6 +36,9 @@ log = logging.getLogger(__name__)
 JSON = dict[str, Any]
 EventListener = Callable[[str, JSON, bool], Awaitable[None]]
 ChangeListener = Callable[[set[str]], Awaitable[None]]
+
+# Seconds. Synapse sends no event at all when a server admin deletes a room.
+CHECK_ROOMS_EVERY = 60.0
 
 SYNC_FILTER: JSON = {
     "presence": {"types": []},
@@ -69,6 +82,7 @@ class SyncLoop:
         # Called, in order, with the rooms whose tracked state changed.
         self.change_listeners: list[ChangeListener] = []
         self.next_batch: str | None = None
+        self._rooms_checked = 0.0
 
     def add_listener(self, listener: EventListener) -> None:
         self.listeners.append(listener)
@@ -100,15 +114,21 @@ class SyncLoop:
                 continue
             backoff = 1.0
             initial = self.next_batch is None
-            await self.handle(data, initial=initial)
+            result = await self.handle(data, initial=initial)
             self.next_batch = data.get("next_batch")
             if initial:
                 # Homeservers may serve a cached (slightly stale) initial sync, e.g. after a
                 # quick restart. Managed rooms are re-read directly so we start from truth.
                 await self.refresh(await self._managed_room_ids())
                 log.info("Initial sync done: %d joined rooms", len(self.cache.rooms))
-                if self.on_ready:
-                    self.on_ready()
+            overdue = time.monotonic() - self._rooms_checked > CHECK_ROOMS_EVERY
+            if initial or result.left_rooms or overdue:
+                try:
+                    await self.check_joined_rooms()
+                except (MatrixConnectionError, MatrixError) as e:
+                    log.warning("Can't read the list of joined rooms: %s", e)
+            if initial and self.on_ready:
+                self.on_ready()
 
     # ---------------------------------------------------------------- processing
 
@@ -213,6 +233,49 @@ class SyncLoop:
                             seen_at=now,
                         )
                     )
+
+    async def check_joined_rooms(self) -> list[str]:
+        """Compare the known rooms with the ones the bot is really in.
+
+        Catches rooms it was removed from (also while offline, or when a server admin
+        deleted the room). Rooms without any setup are dropped from the database; the
+        others are kept, so an accidental kick doesn't lose their roles.
+        Returns the dropped rooms.
+        """
+        # Read before asking the server: a room added in between must not look abandoned.
+        cached = set(self.cache.rooms)
+        async with self.db.session() as s:
+            known = set((await s.scalars(select(Room.room_id))).all())
+        joined = await self.client.joined_rooms()
+        self._rooms_checked = time.monotonic()
+        for room_id in cached - joined:
+            self.cache.forget(room_id)
+        await self.refresh(sorted(joined - cached))
+        self.cache.complete = True
+
+        dropped = []
+        async with self.db.session() as s:
+            in_use = set((await s.scalars(select(Setting.value))).all())
+            in_use |= set((await s.scalars(select(RoomRole.room_id))).all())
+            for row in (await s.scalars(select(Hierarchy))).all():
+                if row.parent_id:
+                    in_use |= {row.child_id, row.parent_id}
+            for room_id in sorted(known - joined - in_use):
+                room = await s.get(Room, room_id)
+                if room is None or room.managed or room.template_id is not None:
+                    continue
+                await s.delete(room)
+                s.add(
+                    AuditLog(
+                        actor="system",
+                        action="room.dropped",
+                        details={"room_id": room_id, "name": room.name},
+                    )
+                )
+                dropped.append(room_id)
+        if dropped:
+            log.info("Dropped %d rooms the bot is no longer in", len(dropped))
+        return dropped
 
     async def refresh(self, room_ids: list[str]) -> None:
         """Replace cached state with a fresh GET /state for each room."""

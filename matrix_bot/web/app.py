@@ -73,6 +73,7 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
     TEMPLATES.env.filters["ago"] = lambda dt: _ago(dt, services.clock())
     TEMPLATES.env.filters["left"] = lambda dt: format_timedelta(dt - services.clock())
     TEMPLATES.env.filters["label"] = lambda room_id, name=None: services.room_label(room_id, name)
+    TEMPLATES.env.filters["is_gone"] = services.is_gone
     TEMPLATES.env.filters["q"] = lambda value: quote(str(value), safe="")
 
     # ------------------------------------------------------------------ helpers
@@ -308,7 +309,15 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
     async def rooms(request: Request) -> Response:
         user, session = await admin(request)
         managed, unmanaged = await services.list_rooms()
-        return page(request, "rooms.html", user, session, managed=managed, unmanaged=unmanaged)
+        return page(
+            request,
+            "rooms.html",
+            user,
+            session,
+            managed=managed,
+            unmanaged=unmanaged,
+            gone=await services.gone_rooms(),
+        )
 
     @app.get("/rooms/{room_id}", response_class=HTMLResponse)
     async def room(request: Request, room_id: str) -> Response:
@@ -323,6 +332,7 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
             user,
             session,
             info=info,
+            gone=services.is_gone(room_id),
             from_tree=request.query_params.get("from") == "tree",
             all_roles=await services.list_roles(),
             templates=await services.list_templates(),
@@ -337,6 +347,13 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
         if request.query_params.get("from") == "tree":
             here += "?from=tree"  # keep the way back to the Spaces page
         action = f.get("action")
+        if action == "forget":
+            try:
+                change = await services.forget_room(room_id, user)
+            except ServiceError as e:
+                return back(here, error=str(e))
+            from_tree = request.query_params.get("from") == "tree"
+            return back("/tree" if from_tree else "/rooms", msg=change.message)
         if action in ("manage", "unmanage"):
             return await run(here, services.set_managed(room_id, action == "manage", user))
         if action == "template":

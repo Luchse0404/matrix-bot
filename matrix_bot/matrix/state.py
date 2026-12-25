@@ -153,6 +153,8 @@ def _as_int(value: Any, default: int) -> int:
 class StateCache:
     def __init__(self) -> None:
         self.rooms: dict[str, RoomState] = {}
+        # True once the cache is known to hold every room the bot is in.
+        self.complete = False
 
     def get(self, room_id: str) -> RoomState | None:
         return self.rooms.get(room_id)
