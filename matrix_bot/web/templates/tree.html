@@ -15,7 +15,7 @@ Moving a room to another position shifts the others.</p>
   <tr>
     <td style="padding-left: {{ 10 + n.depth * 22 }}px">
       {{ "▸" if n.is_space else "·" }} <a href="/rooms/{{ n.room_id|q }}?from=tree">{{ n.name or n.room_id }}</a>
-      {% if not n.managed %}<span class="tag">not managed</span>{% endif %}
+      {% if n.room_id|is_gone %}<span class="tag warn">bot not in room</span>{% elif not n.managed %}<span class="tag">not managed</span>{% endif %}
     </td>
     <td>
       <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">

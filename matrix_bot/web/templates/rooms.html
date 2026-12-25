@@ -16,4 +16,17 @@
   {% else %}<tr><td colspan="3" class="muted">None.</td></tr>{% endfor %}
 </table></div>
 {% endfor %}
+{% if gone %}
+<h2>The bot is no longer in ({{ gone|length }})</h2>
+<p class="muted">It was removed from these rooms, or they were deleted. Their setup is kept, so you can invite the bot again. If you don't need them any more, remove them here.</p>
+<div class="panel"><table>
+  {% for r in gone %}
+  <tr>
+    <td><a href="/rooms/{{ r.room_id|q }}">{{ r.name or r.room_id }}</a><br><span class="muted mono">{{ r.room_id }}</span></td>
+    <td>{% for g in r.role_grants %}<span class="tag">{{ g.role.name }} · {{ g.power_level }}</span>{% endfor %}</td>
+    <td style="text-align: right"><form method="post" action="/rooms/{{ r.room_id|q }}" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="forget"><button class="danger">Remove</button></form></td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% endif %}
 {% endblock %}

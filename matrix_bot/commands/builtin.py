@@ -239,6 +239,9 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
         lines.extend(f"- {s.room_label(r.room_id, r.name)}" for r in managed)
         lines.append(f"Not managed ({len(unmanaged)}):")
         lines.extend(f"- {s.room_label(r.room_id, r.name)}" for r in unmanaged)
+        if gone := await s.gone_rooms():
+            lines.append(f"The bot is no longer in ({len(gone)}), see !room forget:")
+            lines.extend(f"- {s.room_label(r.room_id, r.name)}" for r in gone)
         return "\n".join(lines)
 
     @cmd("room info", "Roles, levels, template and problems of a room", Arg("room", rest=True))
@@ -266,6 +269,15 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
     @cmd("room unmanage", "Stop managing a room (nothing in it is changed)", Arg("room", rest=True))
     async def room_unmanage(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
         return _reply(await s.set_managed(a["room"], False, ctx.sender))
+
+    @cmd(
+        "room forget",
+        "Delete a room the bot is no longer in from its list",
+        Arg("room", rest=True),
+        details="Its role access and place in the spaces are deleted too.",
+    )
+    async def room_forget(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
+        return _reply(await s.forget_room(a["room"], ctx.sender))
 
     grant_args = Arg("room… role [level]", many=True)
 

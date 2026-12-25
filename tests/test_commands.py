@@ -132,6 +132,7 @@ class Chat:
             client,
             bot_id=BOT,
             max_level=89,
+            creator=client,
             grace=timedelta(days=7),
             clock=clock,
         )

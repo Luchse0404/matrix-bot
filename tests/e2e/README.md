@@ -14,6 +14,7 @@ python tests/e2e/check_reconciler.py /tmp/mb-e2e/bot/matrix-bot.db 11   # room v
 python tests/e2e/check_lifecycle.py /tmp/mb-e2e/bot/matrix-bot.db       # ~2 minutes
 python tests/e2e/check_commands.py                                     # ~3 minutes
 python tests/e2e/check_help_room.py /tmp/mb-e2e/bot/matrix-bot.db      # ~2 minutes
+python tests/e2e/check_gone_rooms.py /tmp/mb-e2e/bot/matrix-bot.db "<stop>" "<start>" "<server admin token>"
 python tests/e2e/check_spaces.py                                       # ~2 minutes
 python tests/e2e/check_self.py /tmp/mb-e2e/bot/matrix-bot.db "<restart command>"
 ```

@@ -60,6 +60,7 @@ async def web(db):
     auth = Auth(db, inbox, base_url=BASE, session_days=30, link_minutes=15, clock=clock)
     app = create_app(WebDeps(db=db, services=services, auth=auth, cookie_secure=True))
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE)
+    client.cache = services.cache
     yield client, inbox, clock, marker, db
     await client.aclose()
 
@@ -379,3 +380,18 @@ async def test_help_room_delete_setting(web):
     for bad in ("Mars/Base", "../etc/passwd", ""):
         r = await client.post("/settings", data={**data, "value": bad})
         assert "not a time zone" in httpx.URL(r.headers["location"]).params["error"]
+
+
+async def test_removing_a_room_the_bot_is_no_longer_in(web):
+    client, inbox, clock, marker, db = web
+    await login(client, inbox)
+    token = await csrf(client, "/rooms")
+    assert "no longer in" not in (await client.get("/rooms")).text
+    r = await client.post(f"/rooms/{GENERAL}", data={"csrf": token, "action": "forget"})
+    assert "still in" in httpx.URL(r.headers["location"]).params["error"]
+    client.cache.complete = True  # the bot is in no room at all
+    assert "The bot is no longer in (1)" in (await client.get("/rooms")).text
+    assert "Remove room" in (await client.get(f"/rooms/{GENERAL}")).text
+    r = await client.post(f"/rooms/{GENERAL}", data={"csrf": token, "action": "forget"})
+    assert r.headers["location"].startswith("/rooms?msg=Removed")
+    assert "General" not in (await client.get("/rooms")).text
