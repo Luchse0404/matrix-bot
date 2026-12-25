@@ -232,6 +232,16 @@ class Setting(Base):
     value: Mapped[str] = mapped_column(Text)
 
 
+class PendingDeletion(Base):
+    """Help room messages the bot deletes after the configured time."""
+
+    __tablename__ = "pending_deletions"
+
+    event_id: Mapped[str] = mapped_column(MATRIX_ID, primary_key=True)
+    room_id: Mapped[str] = mapped_column(MATRIX_ID)
+    sent_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+
+
 class LoginToken(Base):
     """One-time login links sent by DM. Only the SHA-256 of the token is stored."""
 

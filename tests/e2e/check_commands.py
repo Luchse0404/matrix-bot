@@ -6,7 +6,7 @@ Everything goes through chat messages; the database is never touched directly.
 
 import time
 
-from e2e_common import ALICE, EVE, TestUser, expect, wait
+from e2e_common import ALICE, EVE, TestUser, ask_in_help_room, expect, wait
 from e2e_common import create as _create
 from e2e_common import membership as _membership
 
@@ -51,14 +51,14 @@ wait("alice invited to the general room", lambda: membership(general, ALICE) == 
 reply = expect(owner, cmd_room, f"!user info {ALICE}", "Roles: e2e-members, everyone")
 
 print("5. Help room")
-expect(alice, help_room, "!myroles", "Your roles: e2e-members, everyone")
+ask_in_help_room(alice, help_room, "!myroles", "Your roles: e2e-members, everyone")
 alice.call("POST", f"/rooms/{general}/leave", json={})  # rejects the invite
 time.sleep(3)
 wait("rejected invite not repeated", lambda: membership(general, ALICE) == "leave", 2)
-expect(alice, help_room, "!reinvite", "invited to 1 room")
+ask_in_help_room(alice, help_room, "!reinvite", "invited to 1 room")
 wait("alice invited again after !reinvite", lambda: membership(general, ALICE) == "invite")
-expect(alice, help_room, "!reinvite", "again in")
-expect(alice, help_room, "!role list", "Unknown command")
+ask_in_help_room(alice, help_room, "!reinvite", "again in")
+ask_in_help_room(alice, help_room, "!role list", "Unknown command")
 
 print("6. Timed ban through chat")
 eve.call("POST", f"/join/{root}", json={})

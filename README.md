@@ -58,7 +58,10 @@ has unlimited power and isn't listed in the power levels. The bot handles this.
    in the web UI under **Settings → Root space**. (`!setup root` does the same,
    but many clients can't send messages in a space.) Levels below 90 that were
    set by hand in that space are reset, because levels come from roles.
-3. Optionally create a public help room and send `!setup help` there.
+3. Optionally create a public help room and send `!setup help` there. The bot
+   answers by direct message in a room where users can't write, marks the command
+   with ✅ and deletes it after an hour (adjustable under **Settings**). To
+   delete commands, it needs at least the level for deleting messages (50).
 
    The command and help rooms must be **unencrypted**, because the bot can't read
    encrypted messages. Encryption can't be turned off again later, and some

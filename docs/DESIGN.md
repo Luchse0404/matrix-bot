@@ -51,7 +51,8 @@ are not encrypted, or at least the bot doesn't need to read them).
   Anyone can join it.
 - **Command room**: a room where *bot controllers* give chat commands.
 - **Help room**: a public room in the root space where the bot listens to
-  **everyone**, for self-service commands such as `!reinvite`.
+  **everyone**, for self-service commands such as `!reinvite`. It answers by
+  direct message, see section 8.
 
 ## 4. Data model (SQLite)
 
@@ -72,7 +73,8 @@ controllers      user_id PK                                  -- who may command 
 settings         key PK, value                               -- root/mgmt/command room ids, grace days, …
 bans             user_id PK, reason, banned_by, created_at, expires_at NULL
                  -- applied to every managed room; NULL expires_at = permanent
-direct_rooms     user_id PK, room_id UNIQUE, created_at     -- bot's DMs (login links)
+direct_rooms     user_id PK, room_id UNIQUE, created_at     -- bot's DMs (replies, login links)
+pending_deletions  event_id PK, room_id, sent_at           -- help room commands to delete
 web_sessions     token_hash PK, user_id, created_at, expires_at
 audit_log        id, ts, actor, action, details JSON
 ```
@@ -236,6 +238,26 @@ removed admin doesn't come back on the next restart.
 ```
 !help        !myroles        !reinvite   # once every 10 minutes per user
 ```
+- **Private replies:** the bot answers by direct message and marks the command
+  with ✅. If the message can't be delivered, it only says so in the help room,
+  without any personal details.
+- **Deletion:** commands are deleted from the help room after a time set under
+  **Settings** (default `1h`, `0` = never). Changing it also applies to commands
+  already sent. Pending deletions survive a restart.
+- **Direct message rooms are read-only for the user:** sending anything, changing
+  the room and inviting all need level 100, which only the bot has. The bot
+  accepts no commands there, not even from admins. Older DM rooms where the user
+  can write are replaced on the next message. If a user leaves, they're invited
+  to the same room again instead of a new one.
+- **Flood protection:** users who aren't admins get five commands per minute;
+  anything beyond that is ignored.
+
+### Command log
+Every command in the command room and help room is recorded in the audit log as
+`command`, with the sender, text, room and result (`ok`, `refused`, `wrong usage`,
+`unknown command`, `not an admin`, `failed`). It stays there after the message
+is deleted. Commands ignored by the flood protection only appear in the bot's
+log output.
 
 ### Web UI
 - FastAPI with server-rendered Jinja2 pages and plain HTML forms. No JavaScript

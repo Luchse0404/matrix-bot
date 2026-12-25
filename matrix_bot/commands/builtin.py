@@ -100,7 +100,8 @@ def build_registry(services: Services, syntax: CommandSyntax) -> Registry:
     async def public_help(ctx: Context, a) -> str:  # type: ignore[no-untyped-def]
         return (
             "This bot manages roles: your roles decide which rooms you're in and what you "
-            "can do there.\n" + help_text(HR, None)
+            "can do there.\nSend commands in the help room. I answer here, where only you can "
+            "read it; you can't write in this room.\n" + help_text(HR, None)
         )
 
     @cmd("status", "Managed rooms, pending updates and rooms with problems")

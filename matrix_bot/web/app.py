@@ -529,6 +529,7 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
             session,
             status=await services.status(),
             rooms=managed + unmanaged,
+            delete_after=await services.help_delete_text(),
         )
 
     @app.post("/settings")
@@ -536,6 +537,9 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
         user, session = await admin(request)
         f = await form(request, session)
         kind, room_id = str(f.get("kind", "")), str(f.get("room_id", ""))
+        if kind == "help_delete_after":
+            value = str(f.get("value", ""))
+            return await run("/settings", services.set_help_delete_after(value, user))
         if not room_id:
             return back("/settings", error="Choose a room.")
         return await run("/settings", services.setup_room(kind, room_id, user))

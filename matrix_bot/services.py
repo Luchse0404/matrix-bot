@@ -51,6 +51,8 @@ ALL_ROOMS = "*"
 ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 DURATION_RE = re.compile(r"(\d+)([smhdw])")
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+HELP_DELETE_KEY = "help_delete_after"
+HELP_DELETE_DEFAULT = "1h"
 REINVITE_COOLDOWN = timedelta(minutes=10)
 TEMPLATE_INT_KEYS = (
     "ban",
@@ -279,6 +281,29 @@ class Services:
         async with self.db.session() as s:
             row = await s.get(Setting, key)
             return row.value if row else None
+
+    async def help_delete_text(self) -> str:
+        return await self.get_setting(HELP_DELETE_KEY) or HELP_DELETE_DEFAULT
+
+    async def help_delete_after(self) -> timedelta:
+        """How long commands stay in the help room; zero means they're never deleted."""
+        text = await self.help_delete_text()
+        return timedelta(0) if text == "0" else parse_duration(text)
+
+    async def set_help_delete_after(self, text: str, actor: str) -> Change:
+        text = "".join(text.split()).lower()
+        if text != "0" and parse_duration(text) < timedelta(minutes=1):
+            raise ServiceError("Use at least 1m, or 0 to never delete.")
+        async with self.db.session() as s:
+            await s.merge(Setting(key=HELP_DELETE_KEY, value=text))
+            self._audit(s, actor, "settings.help_delete_after", value=text)
+        if text == "0":
+            return Change("Commands in the help room are no longer deleted.")
+        return Change(f"Commands in the help room are now deleted after {text}.")
+
+    async def log_command(self, actor: str, room_id: str, text: str, result: str) -> None:
+        async with self.db.session() as s:
+            self._audit(s, actor, "command", text=text[:300], room_id=room_id, result=result)
 
     async def is_admin(self, user_id: str) -> bool:
         async with self.db.session() as s:
@@ -1174,6 +1199,14 @@ class Services:
             found = room_problems(self.cache.get(room.room_id), self.bot_id)
             if found:
                 problems[self.room_label(room.room_id, room.name)] = found
+        help_id = await self.get_setting(HELP_ROOM_KEY)
+        state = self.cache.get(help_id) if help_id else None
+        if help_id and state is not None and await self.help_delete_after():
+            level, needed = state.user_level(self.bot_id), state.pl_value("redact")
+            if level < needed:
+                problems.setdefault(self.room_label(help_id), []).append(
+                    f"the bot (level {level}) can't delete commands: needs {needed}"
+                )
         pending = self.marker.pending
         pending_text = "all rooms" if ALL_ROOMS in pending else f"{len(pending)} rooms"
 
