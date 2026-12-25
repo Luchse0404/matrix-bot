@@ -11,6 +11,18 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the full design.
 > user lifecycle, timed bans, chat commands, the web UI and space hierarchy
 > management. A first round of testing on a live homeserver is done.
 
+## Disclaimer
+
+- **Made with AI:** the code, tests and documentation in this repository were
+  largely written by an AI assistant (Claude Code), directed and tried out by a
+  human. They have not had a full manual code review or a security audit.
+- **No guaranteed maintenance:** this is a hobby project. There is no promise of
+  updates, bug or security fixes, support, or answers to issues and pull requests.
+- **Use at your own risk:** the bot can kick and ban people and change
+  permissions in every room it manages. Try it in a separate test space first
+  and back up the `data` folder. The software comes without any warranty, see
+  the [license](LICENSE).
+
 ## Running with Docker
 
 Images are published for `linux/amd64` and `linux/arm64`:
