@@ -6,7 +6,15 @@ Everything goes through chat messages; the database is never touched directly.
 
 import time
 
-from e2e_common import ALICE, EVE, TestUser, ask_in_help_room, expect, wait
+from e2e_common import (
+    ALICE,
+    EVE,
+    TestUser,
+    ask_in_help_room,
+    expect,
+    wait,
+    wait_for_private_message,
+)
 from e2e_common import create as _create
 from e2e_common import membership as _membership
 
@@ -63,7 +71,9 @@ ask_in_help_room(alice, help_room, "!role list", "Unknown command")
 print("6. Timed ban through chat")
 eve.call("POST", f"/join/{root}", json={})
 wait("eve joined the root space", lambda: membership(root, EVE) == "join")
+since = eve.call("GET", "/sync", params={"timeout": 0})["next_batch"]
 expect(owner, cmd_room, f"!ban {EVE} 1m testing timed bans", "for 1m")
+wait_for_private_message(eve, since, "Reason: testing timed bans", "Duration: 1 minute", "Until:")
 wait("eve banned in the root space", lambda: membership(root, EVE) == "ban")
 expect(owner, cmd_room, "!bans", EVE, "testing timed bans")
 wait("ban expired and lifted", lambda: membership(root, EVE) == "invite", 150)

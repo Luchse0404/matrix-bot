@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select
 
@@ -53,6 +54,8 @@ DURATION_RE = re.compile(r"(\d+)([smhdw])")
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 HELP_DELETE_KEY = "help_delete_after"
 HELP_DELETE_DEFAULT = "1h"
+TIMEZONE_KEY = "timezone"
+TIMEZONE_DEFAULT = "Europe/Berlin"
 REINVITE_COOLDOWN = timedelta(minutes=10)
 TEMPLATE_INT_KEYS = (
     "ban",
@@ -221,6 +224,17 @@ def format_timedelta(delta: timedelta) -> str:
     return " ".join(parts[:2]) or "<1m"
 
 
+def describe_duration(delta: timedelta) -> str:
+    """For messages to users: '7 days', '1 day 12 hours', '30 seconds'."""
+    seconds = int(delta.total_seconds())
+    parts = []
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        count, seconds = divmod(seconds, size)
+        if count:
+            parts.append(f"{count} {unit}{'' if count == 1 else 's'}")
+    return " ".join(parts)
+
+
 def require_user_id(value: str) -> str:
     if not is_user_id(value):
         raise ServiceError(f"'{value}' is not a Matrix user ID (like @alice:example.org).")
@@ -244,6 +258,7 @@ class Services:
         creator: RoomCreator | None = None,
         new_room_version: str = "11",
         on_root_set: Callable[[str], Awaitable[Any]] | None = None,
+        notify: Callable[[str, str], None] | None = None,
         clock=utcnow,  # type: ignore[no-untyped-def]
     ) -> None:
         self.db = db
@@ -256,6 +271,7 @@ class Services:
         self.clock = clock
         self.creator = creator
         self.new_room_version = new_room_version
+        self.notify = notify  # best-effort direct message (user ID, text)
         self.on_root_set = on_root_set  # registers the members of a new root space
         self._last_reinvite: dict[str, datetime] = {}
 
@@ -300,6 +316,20 @@ class Services:
         if text == "0":
             return Change("Commands in the help room are no longer deleted.")
         return Change(f"Commands in the help room are now deleted after {text}.")
+
+    async def timezone(self) -> str:
+        return await self.get_setting(TIMEZONE_KEY) or TIMEZONE_DEFAULT
+
+    async def set_timezone(self, name: str, actor: str) -> Change:
+        name = name.strip()
+        try:
+            ZoneInfo(name)
+        except (KeyError, ValueError, OSError) as e:
+            raise ServiceError(f"'{name}' is not a time zone. Use e.g. Europe/Berlin.") from e
+        async with self.db.session() as s:
+            await s.merge(Setting(key=TIMEZONE_KEY, value=name))
+            self._audit(s, actor, "settings.timezone", value=name)
+        return Change(f"Times in messages now use {name}.")
 
     async def log_command(self, actor: str, room_id: str, text: str, result: str) -> None:
         async with self.db.session() as s:
@@ -760,6 +790,13 @@ class Services:
             ban.banned_by = actor
             ban.created_at = now
             ban.expires_at = expires
+            # Only tell people from the community, not strangers banned as a precaution.
+            # Someone who joined a moment ago may not be registered yet.
+            root = await s.get(Setting, ROOT_SPACE_KEY)
+            state = self.cache.get(root.value) if root else None
+            known = await s.get(User, user_id) is not None or (
+                state is not None and state.membership(user_id) == "join"
+            )
             self._audit(
                 s,
                 actor,
@@ -768,10 +805,31 @@ class Services:
                 reason=reason,
                 expires_at=expires.isoformat() if expires else None,
             )
+        if known and self.notify is not None:
+            self.notify(user_id, await self._ban_message(duration, expires, reason))
         how_long = f"for {format_timedelta(duration)}" if duration else "permanently"
         return self._apply(
             Change(f"Banned {user_id} {how_long} in every managed room.", {ALL_ROOMS})
         )
+
+    async def _ban_message(
+        self, duration: timedelta | None, expires: datetime | None, reason: str
+    ) -> str:
+        root = await self.get_setting(ROOT_SPACE_KEY)
+        state = self.cache.get(root) if root else None
+        community = (state.name if state else None) or "the community"
+        lines = [f"You have been banned from {community}.", f"Reason: {reason or 'none given'}"]
+        if duration is None or expires is None:
+            lines.append("Duration: permanent")
+        else:
+            zone = await self.timezone()
+            until = expires.astimezone(ZoneInfo(zone))
+            lines += [
+                f"Duration: {describe_duration(duration)}",
+                f"Until: {until.day} {until:%B %Y, %H:%M} ({zone})",
+                "You'll be invited back automatically when the ban ends.",
+            ]
+        return "\n".join(lines)
 
     async def unban(self, user_id: str, actor: str) -> Change:
         require_user_id(user_id)

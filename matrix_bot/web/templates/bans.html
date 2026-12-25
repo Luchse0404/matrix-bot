@@ -2,7 +2,7 @@
 {% block title %}Bans{% endblock %}
 {% block content %}
 <h1>Bans</h1>
-<p class="muted">Bans apply to the root space and every managed room. Lifting a ban invites the user back where their roles allow.</p>
+<p class="muted">Bans apply to the root space and every managed room. Lifting a ban invites the user back where their roles allow. Members of the community get a direct message with the reason and duration.</p>
 <form method="post" class="panel row">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="ban">
   <input type="text" name="user_id" placeholder="@user:example.org" required>

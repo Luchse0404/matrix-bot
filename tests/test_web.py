@@ -371,3 +371,11 @@ async def test_help_room_delete_setting(web):
     assert "no longer deleted" in httpx.URL(r.headers["location"]).params["msg"]
     r = await client.post("/settings", data={**data, "value": "abc"})
     assert "not a duration" in httpx.URL(r.headers["location"]).params["error"]
+
+    data["kind"] = "timezone"
+    assert 'value="Europe/Berlin"' in (await client.get("/settings")).text
+    r = await client.post("/settings", data={**data, "value": "Europe/Vienna"})
+    assert "Europe/Vienna" in httpx.URL(r.headers["location"]).params["msg"]
+    for bad in ("Mars/Base", "../etc/passwd", ""):
+        r = await client.post("/settings", data={**data, "value": bad})
+        assert "not a time zone" in httpx.URL(r.headers["location"]).params["error"]

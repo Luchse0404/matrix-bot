@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 import httpx
@@ -233,3 +234,16 @@ async def test_status_warns_if_the_bot_cannot_delete(bot, db):
     async with db.session() as s:
         await s.merge(Setting(key="help_delete_after", value="0"))
     assert not (await bot.services.status()).problems
+
+
+async def test_background_message_may_fail(bot):
+    bot.dms.send_soon(ALICE, "first")
+    await asyncio.gather(*bot.dms._tasks)
+    assert sent_to(bot, DM) == ["first"]
+    bot.hs.on(
+        "PUT",
+        r"/send/m.room.message/.+",
+        lambda r, b: httpx.Response(403, json={"errcode": "M_FORBIDDEN"}),
+    )
+    bot.dms.send_soon(ALICE, "second")
+    await asyncio.gather(*bot.dms._tasks)  # logged, not raised

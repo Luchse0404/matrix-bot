@@ -14,7 +14,7 @@ from sqlalchemy import delete, select
 
 from matrix_bot.db import Database
 from matrix_bot.db.models import DirectRoom, ObservedLevel, Room
-from matrix_bot.matrix.client import MatrixClient, MatrixError
+from matrix_bot.matrix.client import MatrixClient, MatrixConnectionError, MatrixError
 from matrix_bot.matrix.state import RoomState, StateCache
 
 log = logging.getLogger(__name__)
@@ -25,12 +25,27 @@ class DirectMessages:
         self.client = client
         self.db = db
         self.cache = cache
+        self._tasks: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()  # never create two rooms for the same user
 
     async def send(self, user_id: str, text: str) -> None:
         async with self._lock:
             room_id = await self._room_for(user_id)
         await self.client.send_notice(room_id, text)
+
+    def send_soon(self, user_id: str, text: str) -> None:
+        """Send in the background; failing is fine and only logged."""
+        task = asyncio.create_task(self._try_send(user_id, text))
+        self._tasks.add(task)  # keep a reference until it's done
+        task.add_done_callback(self._tasks.discard)
+
+    async def _try_send(self, user_id: str, text: str) -> None:
+        try:
+            await self.send(user_id, text)
+        except (MatrixError, MatrixConnectionError) as e:
+            log.warning("Couldn't send a direct message to %s: %s", user_id, e)
+        except Exception:
+            log.exception("Sending a direct message to %s failed", user_id)
 
     async def is_direct(self, room_id: str) -> bool:
         async with self.db.session() as s:

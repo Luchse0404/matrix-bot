@@ -530,6 +530,7 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
             status=await services.status(),
             rooms=managed + unmanaged,
             delete_after=await services.help_delete_text(),
+            timezone=await services.timezone(),
         )
 
     @app.post("/settings")
@@ -540,6 +541,8 @@ def create_app(deps: WebDeps | Database) -> FastAPI:
         if kind == "help_delete_after":
             value = str(f.get("value", ""))
             return await run("/settings", services.set_help_delete_after(value, user))
+        if kind == "timezone":
+            return await run("/settings", services.set_timezone(str(f.get("value", "")), user))
         if not room_id:
             return back("/settings", error="Choose a room.")
         return await run("/settings", services.setup_room(kind, room_id, user))

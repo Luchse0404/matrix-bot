@@ -147,3 +147,23 @@ def ask_in_help_room(user: TestUser, room: str, text: str, *needles: str) -> str
                 return body
     print(f"  FAIL {text}: no private reply")
     sys.exit(1)
+
+
+def wait_for_private_message(user: TestUser, since: str, *needles: str) -> None:
+    """Wait for a direct message from the bot containing every needle."""
+    end = time.time() + 40
+    while time.time() < end:
+        data = user.call("GET", "/sync", params={"timeout": 2000, "since": since})
+        since = data["next_batch"]
+        for room_id, invite in data.get("rooms", {}).get("invite", {}).items():
+            events = invite["invite_state"]["events"]
+            if any(e["sender"] == BOT and e["content"].get("is_direct") for e in events):
+                user.call("POST", f"/join/{room_id}", json={})
+        for joined in data.get("rooms", {}).get("join", {}).values():
+            for e in joined["timeline"]["events"]:
+                body = e["content"].get("body", "")
+                if e["sender"] == BOT and all(n in body for n in needles):
+                    print("  ok   private message:", " | ".join(body.splitlines()))
+                    return
+    print(f"  FAIL no private message with {needles}")
+    sys.exit(1)
