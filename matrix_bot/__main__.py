@@ -72,6 +72,7 @@ async def run(settings: Settings) -> None:
         sync.add_change_listener(lifecycle.on_rooms_changed)
         sync.add_change_listener(reconciler.on_rooms_changed)
 
+        dms = DirectMessages(client, db, cache)
         services = Services(
             db,
             cache,
@@ -83,9 +84,9 @@ async def run(settings: Settings) -> None:
             creator=client,
             new_room_version=settings.new_room_version,
             on_root_set=lifecycle.sync_root,
+            notify=dms.send_soon,
         )
         syntax = BangSyntax()
-        dms = DirectMessages(client, db, cache)
         cleanup = MessageCleanup(db, client, services)
         dispatcher = Dispatcher(
             build_registry(services, syntax), syntax, services, client, dms, cleanup

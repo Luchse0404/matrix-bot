@@ -23,5 +23,13 @@
   <span class="muted">for example 30m, 1h or 2d; 0 = never delete</span>
 </form>
 <p class="muted">The bot answers help room commands by direct message, marks them with ✅ and deletes them after this time. Every command stays in the <a href="/audit?action=command">audit log</a>.</p>
+<h2>Messages</h2>
+<form method="post" class="panel row">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="timezone">
+  <label for="timezone"><strong>Time zone</strong></label>
+  <input type="text" id="timezone" name="value" value="{{ timezone }}" required style="width: 220px">
+  <button class="secondary">Save</button>
+  <span class="muted">for the end date in ban messages, for example Europe/Berlin</span>
+</form>
 <p class="muted">Other settings (grace period, rate limits, web address) come from the bot's environment variables.</p>
 {% endblock %}

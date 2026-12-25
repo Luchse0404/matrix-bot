@@ -292,6 +292,36 @@ async def test_bans(chat, db):
     assert "Nobody is banned" in await chat.say(CMD, ADMIN, "!bans")
 
 
+async def test_ban_message(chat, db):
+    sent = []
+    chat.services.notify = lambda user, text: sent.append((user, text))
+    chat.clock.now = datetime(2026, 12, 25, 13, 30, tzinfo=UTC)
+    await chat.say(CMD, ADMIN, f"!ban {EVE} 7d spam")
+    assert sent == []  # never registered: a stranger gets no message
+    chat.cache.rooms[ROOT].apply(member(EVE, "join"))  # joined, but not registered yet
+    await chat.say(CMD, ADMIN, f"!ban {EVE} 7d spam")
+    assert sent.pop()[0] == EVE
+    async with db.session() as s:
+        s.add(User(user_id=EVE))
+    await chat.say(CMD, ADMIN, f"!ban {EVE} 7d spamming links")
+    assert sent.pop() == (
+        EVE,
+        "You have been banned from Community.\nReason: spamming links\nDuration: 7 days\n"
+        "Until: 1 January 2027, 14:30 (Europe/Berlin)\n"
+        "You'll be invited back automatically when the ban ends.",
+    )
+    await chat.services.set_timezone("America/New_York", ADMIN)
+    await chat.say(CMD, ADMIN, f"!ban {EVE} 1d12h")
+    text = sent.pop()[1]
+    assert "Reason: none given" in text and "Duration: 1 day 12 hours" in text
+    assert "Until: 26 December 2026, 20:30 (America/New_York)" in text
+    await chat.say(CMD, ADMIN, f"!ban {EVE}")
+    text = sent.pop()[1]
+    assert "Duration: permanent" in text and "Until" not in text and "invited back" not in text
+    await chat.say(CMD, ADMIN, f"!unban {EVE}")
+    assert sent == []
+
+
 async def test_help_room_commands(chat, db):
     assert "not registered" in await chat.say(HELP, ALICE, "!myroles")
     async with db.session() as s:

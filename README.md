@@ -93,7 +93,9 @@ has unlimited power and isn't listed in the power levels. The bot handles this.
 6. `!space tree` shows the root space's structure (rooms already in it were
    imported when you chose it); `!room create "Book club" Community` creates a
    managed room inside a space.
-7. `!help` lists every command; `!status` shows rooms with problems.
+7. `!ban @user:example.org 7d spam` bans someone everywhere. They get the reason,
+   duration and end date by direct message; set the time zone under **Settings**.
+8. `!help` lists every command; `!status` shows rooms with problems.
 
 ### Rate limits
 

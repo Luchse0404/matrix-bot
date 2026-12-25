@@ -114,6 +114,11 @@ How it works:
 - **Timed bans:** a ban can have an expiry time. Only admins (the controllers
   listed in the web UI) can ban, with `!ban <@user> [duration] [reason]`. Bans a
   moderator makes by hand in a single room stay untouched by the bot.
+- **Ban message:** a banned user gets a direct message with the reason, duration
+  and end date (time zone under **Settings**, default `Europe/Berlin`). It is
+  sent in the background and may fail; the ban applies either way. Users who
+  were never registered in the community don't get one, and there is no message
+  when a ban ends.
 
 ## 6. Room templates
 
